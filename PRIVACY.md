@@ -4,18 +4,19 @@
 
 Side Pocket has no server of its own. The developer does not receive, see or store any of your data, and the extension contains no analytics and no ads.
 
-To do its job, the extension reads some data in your browser (your tabs and the bookmarks it manages), and it stores some of it using Chrome's own storage and sync services, as described below. Nothing is sent anywhere else.
+Side Pocket reads tab information and the bookmarks it manages, and uses Chrome storage and sync for the features below. Its only direct network requests are for tab organization and connection testing, sent to the API address you choose.
 
 ## What data is used and where it lives
 
 | Data | Where it is stored | Who can see it |
 |---|---|---|
 | Pinned and saved sites (addresses, titles, folders) | Chrome bookmarks (Other bookmarks / Side Pocket) | Only you. If you are signed in to Chrome with bookmark sync on, Chrome syncs them to your other devices |
-| Tabs in this window (addresses and titles) | Read from Chrome each time the panel is shown | Shown on this computer only |
+| Tabs in this window (addresses and titles) | Read from Chrome | Shown on this computer. When you use Organize tabs, participating tabs are also sent to your chosen provider |
 | The list of pages open on this computer, if sharing is on (see below) | Chrome sync storage (`chrome.storage.sync`) | Only your other computers that are signed in to the same Google account and have Side Pocket installed |
 | Folder colors, stored together with the names of the folders they belong to | Chrome sync storage | Same as above |
 | A copy of the list that was last uploaded (addresses and titles), used to avoid uploading the same thing twice | This computer (`chrome.storage.local`) | This computer only |
 | Collapsed folders and sections, font, text size, language, the last folder you saved to | This computer (`chrome.storage.local`) | This computer only |
+| API address, key, model and whether to use saved folders | This computer (`chrome.storage.local`) | Stored only on this computer. The key authenticates requests to your chosen provider |
 
 ## Sharing your open pages with your other computers
 
@@ -41,20 +42,28 @@ When you turn sharing off:
 
 This switch only controls the list of open pages. It does not change Chrome's own bookmark sync (which carries your pinned and saved sites) or the syncing of folder colors.
 
+## Organize tabs (optional, requires your own API key)
+
+This feature makes no network requests by default. After you enter an API key and click Organize tabs, Side Pocket sends the eligible tabs' IDs, titles and addresses from this window directly to the OpenAI-compatible API address you entered. It strips query strings and fragments from addresses. If you enable the saved-folder option, it also sends folder names and matches their colors locally.
+
+The connection test sends a short test message with your configured model and key. The developer does not receive these requests or their results. Your key is stored in `chrome.storage.local` and is never synced. Undo information, which contains tab IDs, order and group details, is kept in Chrome's session storage.
+
+The `optional_host_permissions` declaration lets you choose an API provider. Side Pocket asks Chrome for access to the specific address's origin when you save the address, test the connection or organize tabs. HTTPS is required except for HTTP services on `localhost` and `127.0.0.1`.
+
 ## Permissions
 
 | Permission | What it is used for |
 |---|---|
 | `sidePanel` | Showing Side Pocket in Chrome's side panel |
 | `tabs` | Reading tab titles and addresses to show, switch, close and reorder tabs, and to build the list described above |
-| `tabGroups` | Reading, renaming, recoloring, collapsing, expanding and ungrouping Chrome tab groups |
+| `tabGroups` | Reading and editing Chrome tab groups, including organizing tabs and undoing those changes |
 | `bookmarks` | Storing pinned and saved sites as Chrome bookmarks |
 | `storage` | Saving settings and the synced data described above |
 | `favicon` | Showing site icons |
 | `alarms` | Periodically refreshing the "last updated" time of this computer's list, and retrying failed sync writes |
 | `fontSettings` | Reading the names of the fonts installed on this computer so you can choose the font used in the side panel. Chrome's own font settings are not changed |
 
-Side Pocket does not request access to page content, does not inject code into any web page, and cannot read what you see or type on web pages.
+Side Pocket uses the optional host grant only for requests to the configured API. It does not inject code into web pages or read page contents or anything you type on them.
 
 ## Uninstalling
 
@@ -74,18 +83,19 @@ Questions and problems: https://github.com/ai-alin/side-pocket/issues
 
 Side Pocket 没有自己的服务器。开发者收不到、看不到、也不保存你的任何数据；插件里没有统计，也没有广告。
 
-为了实现功能，插件会读取浏览器里的一些数据（你的标签，以及由它管理的那部分书签），并用 Chrome 自带的存储和同步服务保存其中一部分，具体见下文。除此之外不会发往任何地方。
+插件读取 Chrome 的标签信息和它管理的书签，用 Chrome 的存储和同步服务保存下文所述的数据。插件只在整理标签或测试连接时直接联网，请求发往你自己填的接口地址。
 
 ## 用到哪些数据，放在哪里
 
 | 数据 | 放在哪里 | 谁能看到 |
 |---|---|---|
 | 置顶和收藏（网址、标题、文件夹） | Chrome 书签（其他书签 / Side Pocket） | 只有你。登录了 Chrome 并开启书签同步时，由 Chrome 同步到你的其他设备 |
-| 这个窗口的标签（网址和标题） | 每次显示侧栏时直接从 Chrome 读取 | 只在本机显示 |
+| 这个窗口的标签（网址和标题） | 直接从 Chrome 读取 | 在本机显示。点整理时，参与整理的标签也会发给你选的服务商 |
 | 这台电脑开着的网页清单，开着共享时才有（见下文） | Chrome 同步存储（`chrome.storage.sync`） | 只有登录同一个 Google 账号、也装了 Side Pocket 的你的其他电脑 |
 | 文件夹颜色，和它所属文件夹的名字存在一起 | Chrome 同步存储 | 同上 |
 | 上次上传的那份清单的副本（网址和标题），用来避免重复上传 | 本机（`chrome.storage.local`） | 只在本机 |
 | 文件夹和区块的折叠状态、字体、字号、语言、上次收藏到的文件夹 | 本机（`chrome.storage.local`） | 只在本机 |
+| 整理标签的接口地址、API Key、模型和是否参考收藏文件夹 | 本机（`chrome.storage.local`） | 只保存在本机。API Key 用来向你选的服务商验证身份 |
 
 ## 把开着的网页共享给你的其他电脑
 
@@ -111,20 +121,28 @@ Side Pocket 没有自己的服务器。开发者收不到、看不到、也不�
 
 这个开关只管「开着的网页清单」。它不影响 Chrome 自己的书签同步（置顶和收藏走的是它），也不影响文件夹颜色的同步。
 
+## 整理标签页（可选，需要你自己的 API key）
+
+这个功能默认不联网。填好 API Key 并点击整理后，Side Pocket 才会把这个窗口里参与整理的标签 ID、标题和网址直接发给你填的 OpenAI 兼容接口。网址会裁掉查询参数和片段。勾选参考收藏时也会发送收藏文件夹名，颜色在本机匹配。
+
+测试连接只用设置里的模型和 API Key 发一条简短的测试消息。开发者不经手请求和结果。API Key 存在本机的 `chrome.storage.local` 里，不会同步。撤销需要的标签 ID、顺序和组信息暂存在 Chrome 的会话存储里。
+
+`optional_host_permissions` 让你可以选自己的服务商。保存接口地址、测试连接或整理标签时，Side Pocket 只向 Chrome 申请访问该地址所在的来源。接口地址须用 HTTPS，本机的 `localhost` 和 `127.0.0.1` 可以用 HTTP。
+
 ## 用到的权限
 
 | 权限 | 用来做什么 |
 |---|---|
 | `sidePanel` | 在 Chrome 侧边栏里显示 |
 | `tabs` | 读取标签的标题和网址，用来显示、切换、关闭、排序标签，以及生成上面说的清单 |
-| `tabGroups` | 读取、重命名、改色、折叠、展开和解散 Chrome 标签组 |
+| `tabGroups` | 读取和修改 Chrome 标签组，包括整理标签和撤销整理 |
 | `bookmarks` | 把置顶和收藏存成 Chrome 书签 |
 | `storage` | 保存设置，以及上面说的同步数据 |
 | `favicon` | 显示网站图标 |
 | `alarms` | 定时更新本机清单的「最后更新」时间，以及重试失败的同步写入 |
 | `fontSettings` | 读取这台电脑已安装的字体名，让你在设置里选侧栏用的字体。不修改 Chrome 的字体设置 |
 
-Side Pocket 不申请访问网页内容的权限，不往任何网页里注入代码，读不到你在网页里看到或输入的内容。
+Side Pocket 只用可选的网站访问授权向设置里的接口发请求。它不往网页注入代码，也不读取网页正文和你在网页里输入的内容。
 
 ## 卸载
 

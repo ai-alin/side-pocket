@@ -4,11 +4,13 @@
 //   其他电脑     读 chrome.storage.sync 里别的电脑上传的清单（devices.js），只读
 // 置顶 / 收藏和标签的对应关系见 claims.js：只看这个窗口，每个最多认领一个标签，认领后跟着标签走。
 // 其他电脑的网页：网址在这个窗口里开着，就标「已开着」。
+// 整理标签时由侧栏申请接口权限，后台请求模型并改 Chrome 标签组。
 
 import * as M from './model.js';
 import * as B from './bookmarks.js';
 import * as D from './devices.js';
 import * as C from './claims.js';
+import * as O from './organize.js';
 import { tr, getLang, setLang, LANG_KEY } from './i18n.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -135,14 +137,16 @@ async function copyText(text) {
 }
 
 let statusTimer;
-/** action：{ label, run }，提示右边加一个按钮（比如「撤销」） */
+/** action：一个或多个 { label, run }，在提示右边加按钮（比如「撤销」） */
 function showStatus(text, kind = 'info', ms = 0, action = null) {
   const s = $('#status');
   clearTimeout(statusTimer);
   s.replaceChildren(el('span', { class: 'status-text' }, text));
   if (action) {
     s.append(
-      el('button', { type: 'button', class: 'status-act', onclick: () => { s.hidden = true; action.run(); } }, action.label),
+      ...[].concat(action).map((a) => el('button', {
+        type: 'button', class: 'status-act', onclick: (e) => { e.stopPropagation(); s.hidden = true; a.run(); },
+      }, a.label)),
     );
   }
   s.className = 'status' + (kind === 'warn' ? ' warn' : '');
@@ -1662,6 +1666,170 @@ function setupLookUi() {
   });
 }
 
+/* ---------- 整理标签 ---------- */
+
+let aiConfig;
+let aiSave;
+let organizing = false;
+const aiBaseInput = $('#ai-url');
+const aiKeyInput = $('#ai-key');
+const aiModelInput = $('#ai-model');
+const aiUseFolders = $('#ai-use-folders');
+const organizeButton = $('#organize');
+const pendingPermissions = new Map();
+
+function fillAiUi(config) {
+  const previous = aiConfig;
+  aiConfig = config || {};
+  for (const [input, field] of [[aiBaseInput, 'base'], [aiKeyInput, 'key'], [aiModelInput, 'model']]) {
+    if (document.activeElement !== input && (!previous || previous[field] !== aiConfig[field])) input.value = aiConfig[field] || '';
+  }
+  aiUseFolders.checked = aiConfig.useFolders !== false;
+}
+
+function saveAiConfig(patch) {
+  aiConfig = { base: '', key: '', model: '', useFolders: true, ...aiConfig, ...patch };
+  aiSave = chrome.storage.local.set({ [O.AI_KEY]: aiConfig });
+  return aiSave;
+}
+
+// Chrome 会跳过已授权的地址。这里直接在手势里 request，不能先等 storage.get 或 permissions.contains。
+async function requestAiPermission(base) {
+  const origin = new URL(base).origin;
+  let pending = pendingPermissions.get(origin);
+  if (!pending) {
+    pending = chrome.permissions.request(O.aiPermission(base)).catch(() => false).finally(() => pendingPermissions.delete(origin));
+    pendingPermissions.set(origin, pending);
+  }
+  if (await pending) return true;
+  showStatus(tr('aiNoPermission', origin), 'warn', 6000);
+  return false;
+}
+
+async function aiOp(op, args) {
+  const r = await chrome.runtime.sendMessage({ type: 'side-pocket:organize', op, args });
+  if (!r?.ok) throw new Error(r?.error || tr('noResponse'));
+  return r.result;
+}
+
+async function undoOrganize() {
+  try {
+    if (!(await aiOp('aiUndo', { windowId: winId }))) return showStatus(tr('aiUndoGone'), 'warn', 3500);
+    showStatus(tr('aiRestored'), 'info', 2500);
+  } catch (e) {
+    showOpError(e);
+  } finally {
+    refreshSoon('tabs');
+  }
+}
+
+async function organizeTabs(closeIds = []) {
+  if (organizing) return;
+  organizing = true;
+  organizeButton.disabled = true;
+  const list = $('#tabs');
+  try {
+    const base = O.normalizeBase(aiBaseInput.value.trim() || O.DEFAULT_BASE);
+    const saving = aiSave;
+    if (!(await requestAiPermission(base))) return;
+    await saving;
+
+    let tabs = O.pickTabs((await chrome.tabs.query({ windowId: winId })).filter((t) => !isSelf(t)));
+    if (closeIds.length) {
+      // 提示出现以后可能有标签关掉或跳转了，只关仍然重复的那几项。
+      const confirmed = O.findDuplicates(tabs).filter((id) => closeIds.includes(id));
+      if (confirmed.length) await chrome.tabs.remove(confirmed);
+      tabs = tabs.filter((t) => !confirmed.includes(t.id));
+    }
+    if (tabs.length < 3) return showStatus(tr('aiTooFew'), 'info', 3500);
+    const folders = aiConfig.useFolders === false ? [] : Object.values(state.nodes)
+      .filter((n) => n.type === 'folder').map(({ title, color }) => ({ title, color }));
+    organizeButton.classList.add('busy');
+    list.classList.add('busy');
+    list.inert = true;
+    showStatus(tr('aiWorking', tabs.length));
+    const result = await aiOp('aiOrganize', { base, windowId: winId, tabs, folders, lang: getLang() });
+    showStatus(tr('aiDone', result.groups, result.fromFolders, result.ungrouped), 'info', 10000, { label: tr('undo'), run: undoOrganize });
+  } catch (e) {
+    showStatus(tr('aiFailed', e.message), 'warn', 8000);
+  } finally {
+    organizing = false;
+    organizeButton.disabled = false;
+    organizeButton.classList.remove('busy');
+    list.classList.remove('busy');
+    list.inert = false;
+    refreshSoon('tabs');
+  }
+}
+
+function setupAiUi() {
+  for (const input of [aiBaseInput, aiKeyInput, aiModelInput]) {
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) input.blur();
+      e.stopPropagation();
+    });
+  }
+  aiBaseInput.addEventListener('blur', async () => {
+    const value = aiBaseInput.value.trim();
+    if (value === (aiConfig.base || '')) return;
+    try {
+      const base = value ? O.normalizeBase(value) : '';
+      aiBaseInput.value = base;
+      const permission = base && requestAiPermission(base);
+      await saveAiConfig({ base });
+      await permission;
+    } catch (e) {
+      showStatus(e.message, 'warn', 6000);
+    }
+  });
+  for (const [input, field] of [[aiKeyInput, 'key'], [aiModelInput, 'model']]) {
+    input.addEventListener('blur', () => {
+      input.value = input.value.trim();
+      if (input.value !== (aiConfig[field] || '')) saveAiConfig({ [field]: input.value }).catch(showOpError);
+    });
+  }
+  aiUseFolders.addEventListener('change', () => saveAiConfig({ useFolders: aiUseFolders.checked }).catch(showOpError));
+  chrome.storage.local.onChanged.addListener((changes) => {
+    if (changes[O.AI_KEY]) fillAiUi(changes[O.AI_KEY].newValue);
+  });
+
+  const test = $('#ai-test');
+  test.addEventListener('click', async () => {
+    if (!aiConfig.key) return showStatus(tr('aiMissingKey'), 'warn', 5000);
+    test.disabled = true;
+    try {
+      const base = O.normalizeBase(aiBaseInput.value.trim() || O.DEFAULT_BASE);
+      const saving = aiSave;
+      if (!(await requestAiPermission(base))) return;
+      await saving;
+      const answer = await aiOp('aiTest', { base });
+      showStatus(answer || tr('aiConnected'), 'info', 5000);
+    } catch (e) {
+      const status = e.message.match(/^HTTP \d+：/)?.[0] || '';
+      showStatus(tr('aiTestFailed', status + [...e.message.slice(status.length)].slice(0, 80).join('')), 'warn', 8000);
+    } finally {
+      test.disabled = false;
+    }
+  });
+
+  organizeButton.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setSettingsOpen(false);
+    hideMenu();
+    if (!aiConfig.key) return showStatus(tr('aiMissingKey'), 'warn', 8000, {
+      label: tr('aiGoSettings'), run: () => { setSettingsOpen(true); aiKeyInput.focus(); },
+    });
+    const tabs = O.pickTabs(winTabs);
+    if (tabs.length < 3) return showStatus(tr('aiTooFew'), 'info', 3500);
+    const duplicates = O.findDuplicates(tabs);
+    if (duplicates.length) return showStatus(tr('aiDuplicates', duplicates.length), 'info', 20000, [
+      { label: tr('aiCloseDuplicates'), run: () => organizeTabs(duplicates) },
+      { label: tr('aiKeepDuplicates'), run: () => organizeTabs() },
+    ]);
+    organizeTabs();
+  });
+}
+
 /* ---------- 设置 ---------- */
 
 /** 设置里显示当前快捷键和这台电脑的名字 */
@@ -1684,30 +1852,31 @@ async function refreshSettingsUi() {
   if (info?.ok) $('#share-tabs').checked = info.result.share !== false;
 }
 
+function setSettingsOpen(open) {
+  const pop = $('#settings-pop');
+  if (pop.hidden === !open) return;
+  pop.hidden = !open;
+  if (open) refreshSettingsUi();
+}
+
 function setupChromeUi() {
   const pop = $('#settings-pop');
-  const setPop = (open) => {
-    if (pop.hidden === !open) return;
-    pop.hidden = !open;
-    if (open) refreshSettingsUi();
-  };
-
   $('#open-settings').addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    setPop(pop.hidden);
+    setSettingsOpen(pop.hidden);
   });
   pop.addEventListener('click', (e) => e.stopPropagation());
-  document.addEventListener('click', () => setPop(false));
+  document.addEventListener('click', () => setSettingsOpen(false));
 
   // 扩展不能自己改快捷键，只能打开 Chrome 的快捷键设置页
   // 侧边栏放左边还是右边：扩展改不了，只能打开 Chrome 的外观设置页
   $('#edit-side').addEventListener('click', () => {
-    setPop(false);
+    setSettingsOpen(false);
     chrome.tabs.create({ url: 'chrome://settings/appearance', windowId: winId ?? undefined });
   });
   $('#edit-shortcut').addEventListener('click', () => {
-    setPop(false);
+    setSettingsOpen(false);
     chrome.tabs.create({ url: 'chrome://extensions/shortcuts', windowId: winId ?? undefined });
   });
 
@@ -1750,7 +1919,7 @@ function setupChromeUi() {
 }
 
 async function init() {
-  const saved = await chrome.storage.local.get([SEC_KEY, FONT_KEY, LANG_KEY, LAST_FOLDER_KEY, SEARCH_KEY]);
+  const saved = await chrome.storage.local.get([SEC_KEY, FONT_KEY, LANG_KEY, LAST_FOLDER_KEY, SEARCH_KEY, O.AI_KEY]);
   lastFolder = saved[LAST_FOLDER_KEY] || null;
   langPref = saved[LANG_KEY] || '';
   setLang(langPref);
@@ -1759,6 +1928,8 @@ async function init() {
   applySearchBar(saved[SEARCH_KEY] !== false);
   setupChromeUi();
   setupLookUi();
+  fillAiUi(saved[O.AI_KEY]);
+  setupAiUi();
   secCollapsed = saved[SEC_KEY] || {};
   applySections();
   const s = await chrome.storage.session.get(D.VIEW_KEY);

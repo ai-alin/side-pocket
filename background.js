@@ -1,11 +1,12 @@
-// 后台 service worker。分三块，互不干涉：
+// 后台 service worker。分四块，互不干涉：
 // 1. 置顶 / 收藏：侧栏发来的操作改 Chrome 书签（bookmarks.js）。
 // 2. 其他电脑：把本机开着的网页清单上传到 chrome.storage.sync（devices.js），别的电脑只读。
 //    标签有变化 2 秒后上传，两次上传至少隔 10 秒（Chrome 限制同步写入频率）；每 30 分钟心跳一次，
 //    让别的电脑看到「最后更新」时间。关窗口、退出浏览器时不上传，清单保留最后的样子。
 //    设置里可以关掉上传：关掉后把本机清单从同步存储里删掉，别的电脑的清单照常能看。
 // 3. 升级清理：0.9.x 及以前的「今日」数据全部删掉，旧数据里的置顶 / 收藏搬进书签（legacy.js）。
-// 本机标签不经过后台：侧栏直接读 chrome.tabs。
+// 4. 整理标签：按用户设置请求模型，分组和撤销都写回 Chrome 标签栏。
+// 本机标签平时由侧栏直接读 chrome.tabs。
 // 所有读写走一个串行队列，避免交错。
 
 import * as M from './model.js';
@@ -13,6 +14,7 @@ import * as B from './bookmarks.js';
 import * as D from './devices.js';
 import * as L from './legacy.js';
 import * as C from './claims.js';
+import * as O from './organize.js';
 import { tr, loadLang, setLang, LANG_KEY } from './i18n.js';
 
 const SELF_PREFIX = chrome.runtime.getURL('');
@@ -25,6 +27,8 @@ const HEARTBEAT_MIN = 30;
 const LAST_KEY = 'devices.last'; // storage.local：上次上传的内容摘要、块数、每一块的内容；{ off: true } = 已停止上传并删掉了清单
 const SHARE_KEY = 'devices.share'; // storage.local：false = 不上传这台电脑开着的网页（默认上传）
 const UNDO_KEY = 'undo.removed'; // storage.session：刚删掉的置顶 / 收藏，撤销时照着重建
+const ORGANIZE_UNDO = 'organize.undo'; // storage.session：整理前的标签顺序和分组
+const NO_GROUP = chrome.tabGroups.TAB_GROUP_ID_NONE;
 const NAME_KEY = 'deviceName'; // storage.local：这台电脑的名字
 const BACKUP_KEY = 'backup.before0100'; // storage.local：升级到 0.10.0 删除旧数据前的完整备份
 
@@ -452,10 +456,187 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes[LANG_KEY]) setLang(changes[LANG_KEY].newValue);
 });
 
+/* ---------- 整理标签 ---------- */
+
+async function aiConfig(base) {
+  const config = (await chrome.storage.local.get(O.AI_KEY))[O.AI_KEY] || {};
+  if (!config.key) throw new Error(tr('aiMissingKey'));
+  const savedBase = O.normalizeBase(config.base || O.DEFAULT_BASE);
+  if (base !== savedBase) throw new Error(tr('aiConfigChanged'));
+  if (!(await chrome.permissions.contains(O.aiPermission(savedBase)))) throw new Error(tr('aiNoPermission', new URL(savedBase).origin));
+  return { base: savedBase, key: config.key, model: config.model || O.DEFAULT_MODEL };
+}
+
+async function chat({ base, key }, body) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 60000);
+  // 侧栏关掉后也让这次请求跑完。Chrome 30 秒没收到扩展 API 调用可能会回收后台。
+  const keepAlive = setInterval(() => chrome.runtime.getPlatformInfo(), 20000);
+  const redact = (value) => value.replaceAll(key, '••••');
+  let response, text;
+  try {
+    response = await fetch(`${base}/chat/completions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+      redirect: 'error',
+      credentials: 'omit',
+    });
+    text = await response.text();
+  } catch {
+    throw new Error(tr(controller.signal.aborted ? 'aiTimeout' : 'aiNetworkError'));
+  } finally {
+    clearTimeout(timer);
+    clearInterval(keepAlive);
+  }
+  if (!response.ok) throw new Error(`HTTP ${response.status}：${redact(text).slice(0, 200)}`);
+  let answer;
+  try {
+    answer = JSON.parse(text)?.choices?.[0]?.message?.content;
+  } catch {
+    throw new Error(tr('aiBadResponse'));
+  }
+  return typeof answer === 'string' ? answer : '';
+}
+
+async function aiTest({ base }) {
+  const config = await aiConfig(base);
+  const answer = await chat(config, { model: config.model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 5 });
+  return [...answer.replaceAll(config.key, '••••').trim()].slice(0, 20).join('');
+}
+
+const windowTabs = async (windowId) => (await chrome.tabs.query({ windowId })).sort((a, b) => a.index - b.index);
+const groupProps = ({ title, color, collapsed }) => ({ title: title || '', color, collapsed });
+
+// 按原顺序从左往右放回去。不能挪的标签或组当作锚点，把挡在前面的标签挪到后面。
+async function restoreOrder(items, start, move) {
+  const fixed = items.filter((item) => item.fixed);
+  const wanted = [...items].sort((a, b) => a.rank - b.rank).map((item) => item.fixed ? fixed.shift() : item);
+  let index = start;
+  for (const [i, item] of wanted.entries()) {
+    if (item.fixed) {
+      while (items[i] !== item) {
+        await move(items[i], -1);
+        items.push(items.splice(i, 1)[0]);
+      }
+    } else if (items[i] !== item) {
+      await move(item, index);
+      items.splice(items.indexOf(item), 1);
+      items.splice(i, 0, item);
+    }
+    index += item.size;
+  }
+}
+
+async function restoreOrganize({ windowId, tabs, groups, order }) {
+  const current = await windowTabs(windowId);
+  const byId = new Map(current.map((t) => [t.id, t]));
+  const returning = tabs.filter((t) => byId.has(t.id) && !byId.get(t.id).pinned);
+  const ids = new Set(returning.map((t) => t.id));
+  const grouped = returning.filter((t) => byId.get(t.id).groupId !== NO_GROUP).map((t) => t.id);
+  if (grouped.length) await chrome.tabs.ungroup(grouped);
+
+  // 原组里还有没参与整理的标签时，接回这个组，保留它的 id 和成员。
+  const remainingGroups = new Set((await chrome.tabGroups.query({ windowId })).map((g) => g.id));
+  const restored = new Set();
+  for (const g of groups) {
+    const tabIds = returning.filter((t) => t.groupId === g.id).map((t) => t.id);
+    if (!tabIds.length) continue;
+    const id = await chrome.tabs.group(remainingGroups.has(g.id) ? { tabIds, groupId: g.id } : { tabIds, createProperties: { windowId } });
+    await chrome.tabGroups.update(id, groupProps(g));
+    restored.add(id);
+  }
+
+  const ranks = new Map(order.map((id, index) => [id, index]));
+  const rank = (t) => t.pinned ? -1 : ranks.get(t.id) ?? order.length + t.index;
+  const blocks = [];
+  for (const t of await windowTabs(windowId)) {
+    if (t.groupId !== NO_GROUP && blocks.at(-1)?.[0].groupId === t.groupId) blocks.at(-1).push(t);
+    else blocks.push([t]);
+  }
+  for (const members of blocks) {
+    if (!restored.has(members[0].groupId) || members.length < 2) continue;
+    const start = members[0].index;
+    const items = members.map((t) => ({ id: t.id, fixed: !ids.has(t.id), rank: rank(t), size: 1 }));
+    await restoreOrder(items, start, ({ id }, index) => chrome.tabs.move(id, { index: index < 0 ? start + members.length - 1 : index }));
+  }
+  const items = blocks.map((members) => ({
+    tab: members[0],
+    fixed: members.some((t) => !ids.has(t.id)),
+    rank: Math.min(...members.map(rank)),
+    size: members.length,
+  }));
+  await restoreOrder(items, 0, ({ tab }, index) => tab.groupId === NO_GROUP
+    ? chrome.tabs.move(tab.id, { index }) : chrome.tabGroups.move(tab.groupId, { index }));
+}
+
+async function aiOrganize({ base, windowId, tabs, folders, lang }) {
+  const config = await aiConfig(base);
+  const requested = new Set(O.pickTabs(tabs).map((t) => t.id));
+  const eligible = (current) => O.pickTabs(current).filter((t) => requested.has(t.id) && !isSelf(t));
+  const participating = eligible(await windowTabs(windowId));
+  if (participating.length < 3) throw new Error(tr('aiTooFew'));
+  const answer = await chat(config, O.buildRequest({ tabs: participating, folders, lang, model: config.model }));
+
+  // 等模型时用户可能关掉、固定或把标签拖走了。写回 Chrome 前以当前窗口为准。
+  const current = await windowTabs(windowId);
+  const urls = new Map(participating.map((t) => [t.id, t.url]));
+  const before = eligible(current).filter((t) => urls.get(t.id) === t.url);
+  let result;
+  try {
+    result = O.parseResult(answer, { validIds: before.map((t) => t.id), folders });
+  } catch {
+    throw new Error(tr('aiBadResult'));
+  }
+  return run(() => applyOrganize({ windowId, current, before, result, folders }));
+}
+
+/** 把模型结果写进 Chrome 标签组（走串行队列，和撤销不交错）；写之前存快照 */
+async function applyOrganize({ windowId, current, before, result, folders }) {
+  const previousGroups = await chrome.tabGroups.query({ windowId });
+  const snapshot = {
+    windowId,
+    at: Date.now(),
+    tabs: before.map(({ id, index, groupId }) => ({ id, index, groupId })),
+    groups: previousGroups.map((g) => ({ id: g.id, ...groupProps(g) })),
+    order: current.map((t) => t.id), // 撤销时用没参与的标签作锚点，只记 id。
+  };
+  await chrome.storage.session.set({ [ORGANIZE_UNDO]: snapshot });
+  try {
+    const grouped = before.filter((t) => t.groupId !== NO_GROUP).map((t) => t.id);
+    if (grouped.length) await chrome.tabs.ungroup(grouped);
+    for (const { title, color, tabIds } of result.groups) {
+      const id = await chrome.tabs.group({ tabIds, createProperties: { windowId } });
+      await chrome.tabGroups.update(id, { title, color });
+    }
+  } catch (e) {
+    // 恢复本身失败时留下快照，原始错误仍然要返回侧栏。
+    await restoreOrganize(snapshot).then(() => chrome.storage.session.remove(ORGANIZE_UNDO)).catch(() => {});
+    throw e;
+  }
+  return {
+    groups: result.groups.length,
+    fromFolders: result.groups.filter((g) => O.matchingFolder(g.title, folders)).length,
+    ungrouped: result.ungrouped.length,
+  };
+}
+
+function aiUndo({ windowId }) {
+  return run(async () => {
+    const snapshot = (await chrome.storage.session.get(ORGANIZE_UNDO))[ORGANIZE_UNDO];
+    if (!snapshot || snapshot.windowId !== windowId) return false;
+    await restoreOrganize(snapshot);
+    await chrome.storage.session.remove(ORGANIZE_UNDO);
+    return true;
+  });
+}
+
 /* ---------- 侧栏发来的操作 ---------- */
 
 const SAVED_OPS = new Set(['addFolder', 'rename', 'remove', 'move', 'pin', 'unpin', 'setColor', 'setCollapsed', 'saveTab', 'undoRemove']);
 const DEVICE_OPS = new Set(['setDeviceName', 'removeDevice', 'setShare']);
+const AI_OPS = { aiTest, aiOrganize, aiUndo };
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !msg || typeof msg.type !== 'string') return false;
@@ -473,6 +654,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (SAVED_OPS.has(msg.op)) return reply(run(() => savedOp(msg.op, a)));
     if (DEVICE_OPS.has(msg.op)) return reply(run(() => deviceOp(msg.op, a)));
     return reply(Promise.reject(new Error(tr('errInvalid'))));
+  }
+  if (msg.type === 'side-pocket:organize' && Object.hasOwn(AI_OPS, msg.op)) {
+    // 模型请求可能要等几十秒，不进串行队列，免得书签操作跟着排队；写标签组那一步在 aiOrganize 里自己进队列。
+    // 错误正文可能带服务商回显的请求内容，只给侧栏提示，不写日志。
+    return reply(AI_OPS[msg.op](msg.args || {}));
   }
   if (msg.type === 'side-pocket:upload') return reply(run(() => upload({ force: true })));
   if (msg.type === 'side-pocket:claim') return reply(claimOp(msg));

@@ -57,6 +57,7 @@ check('点工具栏图标 / 按快捷键：打开或关闭侧边栏', behavior.o
 const manifest = await sw.evaluate(() => chrome.runtime.getManifest());
 check('名字是 Side Pocket', manifest.name === 'Side Pocket' && ['打开或关闭 Side Pocket', 'Open or close Side Pocket'].includes(manifest.action.default_title) && manifest.default_locale === 'en' && !manifest.description.includes('__MSG'), manifest.name);
 check('不申请「读取和修改所有网站」，不往网页里注入', !manifest.host_permissions && !manifest.content_scripts && !manifest.permissions.includes('scripting'));
+check('可选接口权限只支持 HTTPS 和两个本机 HTTP 地址', JSON.stringify([...(manifest.optional_host_permissions || [])].sort()) === JSON.stringify(['http://127.0.0.1/*', 'http://localhost/*', 'https://*/*']));
 check('只申请用得到的权限', JSON.stringify([...manifest.permissions].sort()) === JSON.stringify(['alarms', 'bookmarks', 'favicon', 'fontSettings', 'sidePanel', 'storage', 'tabGroups', 'tabs']), JSON.stringify(manifest.permissions));
 
 const site = await ctx.newPage();
@@ -525,6 +526,133 @@ await sw.evaluate(async (ids) => {
 }, [pick1, pick2]);
 await sleep(1200);
 await panel.evaluate(() => (document.querySelector('#status').hidden = true));
+
+console.log('一键整理标签页');
+{
+  await panel.locator('#organize').click();
+  check('还没填 Key 时提示去设置，窗口区没有折叠', (await statusText()) === '还没填 API key' && (await panel.locator('#window-section .sec-head').getAttribute('aria-expanded')) === 'true');
+  await panel.locator('#status button', { hasText: '去设置' }).click();
+  check('去设置：显示整理标签页，焦点进 API Key 输入框，默认参考收藏', (await panel.locator('#settings-pop [data-i18n="organize"]').isVisible()) && (await panel.locator('#ai-key').evaluate((e) => e === document.activeElement && e.type === 'password')) && (await panel.locator('#ai-use-folders').isChecked()));
+
+  // 无头 Chromium 的原生授权弹窗无法用 Playwright 点击。只替换授权结果，后台 fetch 仍走真实网络栈再由 ctx.route 拦截。
+  await panel.evaluate(() => {
+    const real = chrome.permissions.request;
+    window.aiPerms = [];
+    chrome.permissions.request = async ({ origins }) => {
+      window.aiPerms.push({ origins, gesture: navigator.userActivation.isActive });
+      return window.aiGrant === true;
+    };
+    window.restoreAiPermissions = () => { chrome.permissions.request = real; };
+  });
+  const api = 'https://api.example.test/v1/chat/completions';
+  const originPattern = 'https://api.example.test/*';
+  await sw.evaluate((origin) => {
+    const real = chrome.permissions.contains.bind(chrome.permissions);
+    chrome.permissions.contains = (p) => p.origins?.length === 1 && p.origins[0] === origin ? Promise.resolve(true) : real(p);
+    self.restoreAiPermissions = () => { chrome.permissions.contains = real; };
+  }, originPattern);
+  const addTabs = await sw.evaluate(async (windowId) => {
+    const add = async (url, pinned = false) => (await chrome.tabs.create({ windowId, url, active: false, pinned })).id;
+    const pinned = await add('http://site.test/org-pinned', true);
+    const a = await add('http://site.test/org-a?private=yes#part');
+    const ignored = await add('chrome://version/');
+    const b = await add('http://site.test/org-b');
+    const c = await add('http://site.test/org-c');
+    const d = await add('http://site.test/org-d');
+    const dup = await add('http://site.test/org-a?private=yes#duplicate');
+    const group = async (tabIds, title, color, collapsed) => {
+      const groupId = await chrome.tabs.group({ tabIds, createProperties: { windowId } });
+      await chrome.tabGroups.update(groupId, { title, color, collapsed });
+      return groupId;
+    };
+    await group([a, c], '旧组', 'purple', true);
+    const mixed = await group([ignored, b], '保留组', 'cyan', false);
+    return { pinned, a, b, c, d, dup, ignored, mixed };
+  }, panelWin);
+  const nativeLayout = () => sw.evaluate(async (windowId) => {
+    const groups = new Map((await chrome.tabGroups.query({ windowId })).map(({ id, title, color, collapsed }) => [id, { title, color, collapsed }]));
+    return (await chrome.tabs.query({ windowId })).sort((a, b) => a.index - b.index).map(({ id, groupId }) => ({ id, group: groups.get(groupId) || null }));
+  }, panelWin);
+  const beforeOrganize = (await nativeLayout()).filter((t) => t.id !== addTabs.dup);
+  const requests = [];
+  let release;
+  const allowAnswer = new Promise((r) => { release = r; });
+  let rejectPing = false;
+  await ctx.route(api, async (r) => {
+    const req = r.request();
+    const body = req.postDataJSON();
+    requests.push({ body, auth: (await req.allHeaders()).authorization, worker: !!req.serviceWorker() });
+    const headers = { 'Access-Control-Allow-Origin': '*' };
+    if (body.max_tokens === 5 && rejectPing) {
+      await r.fulfill({ status: 429, headers, body: 'x'.repeat(90) });
+      return;
+    }
+    if (body.max_tokens !== 5) await allowAnswer;
+    const content = body.max_tokens === 5 ? '12345678901234567890后面的字不显示' : JSON.stringify({ groups: [{ title: '工作', color: 'blue', tabIds: [addTabs.a, addTabs.b, addTabs.pinned, addTabs.ignored] }] });
+    await r.fulfill({ headers, json: { choices: [{ message: { content } }] } });
+  });
+  await panel.locator('#ai-url').fill('api.example.test/v1/');
+  await panel.locator('#ai-url').press('Enter');
+  check('保存地址时，在用户手势里只申请接口域名，拒绝后有提示', !!(await until(async () => (await statusText()) === '没有授权访问 https://api.example.test，整理用不了', 2500)) && JSON.stringify(await panel.evaluate(() => window.aiPerms)) === JSON.stringify([{ origins: [originPattern], gesture: true }]) && requests.length === 0);
+  await panel.locator('#ai-key').fill('test-key');
+  await panel.locator('#ai-key').press('Enter');
+  await panel.locator('#ai-model').fill('test-model');
+  await panel.locator('#ai-model').press('Enter');
+  check('设置在本机以规范化地址保存', JSON.stringify(await sw.evaluate(async () => (await chrome.storage.local.get('ai.config'))['ai.config'])) === JSON.stringify({ base: 'https://api.example.test/v1', key: 'test-key', model: 'test-model', useFolders: true }));
+
+  await panel.evaluate(() => { window.aiGrant = true; });
+  await panel.locator('#ai-url').fill('http://api.example.test/v1');
+  await panel.locator('#ai-test').click();
+  check('拒绝远程 HTTP，测试连接不会改用上一次保存的地址', (await statusText()).includes('接口需要用 HTTPS') && requests.length === 0);
+  await panel.locator('#ai-url').fill('https://api.example.test/v1');
+  await panel.locator('#ai-url').press('Enter');
+  await panel.locator('#ai-test').click();
+  check('测试连接只发 ping，提示截到 20 个字', !!(await until(async () => (await statusText()) === '12345678901234567890', 5000)) && requests[0]?.worker && requests[0].auth === 'Bearer test-key' && JSON.stringify(requests[0].body) === JSON.stringify({ model: 'test-model', messages: [{ role: 'user', content: 'ping' }], max_tokens: 5 }));
+  rejectPing = true;
+  await panel.locator('#ai-test').click();
+  check('测试连接失败显示 HTTP 状态和正文前 80 字', !!(await until(async () => (await statusText()) === '连接失败：HTTP 429：' + 'x'.repeat(80), 5000)));
+
+  await panel.locator('#sync-state').click();
+  await panel.locator('#organize').click();
+  const actions = panel.locator('#status .status-act');
+  check('发现重复标签：给出两个动作，选择前没有发请求', (await statusText()) === '有 1 个标签是重复打开的，关掉它们再整理？' && JSON.stringify(await actions.allTextContents()) === '["关掉再整理","直接整理"]' && requests.length === 2);
+  await actions.filter({ hasText: '关掉再整理' }).click();
+  try {
+    check('整理时魔棒和列表进入忙碌状态', !!(await until(async () => (await panel.locator('#organize.busy[disabled]').count()) === 1 && (await panel.locator('#tabs.busy').count()) === 1 && /^正在整理/.test(await statusText()), 5000)));
+  } finally {
+    release();
+  }
+  const done = await until(async () => /^已分成 1 组（1 组按你的收藏文件夹）/.test(await statusText()), 8000);
+  const sent = requests[2]?.body.messages[1] && JSON.parse(requests[2].body.messages[1].content);
+  check('模型只收到参与标签和收藏文件夹名，网址裁掉查询与片段', !!sent && sent.folders.includes('工作') && sent.tabs.find((t) => t.id === addTabs.a)?.url === 'http://site.test/org-a' && sent.tabs.every((t) => ![addTabs.pinned, addTabs.ignored, addTabs.dup].includes(t.id) && !t.url.startsWith('chrome')));
+  const afterOrganize = await nativeLayout();
+  const resultTabs = afterOrganize.filter((t) => t.group?.title === '工作');
+  check('整理写进 Chrome 原生组并采用收藏颜色，原组的 Chrome 页面留在原组', !!done && resultTabs.length === 2 && resultTabs.every((t) => [addTabs.a, addTabs.b].includes(t.id) && t.group.color === 'green') && afterOrganize.find((t) => t.id === addTabs.ignored).group?.title === '保留组' && (await chromeTabs()).every((id) => Number(id) !== addTabs.dup), JSON.stringify([await statusText(), afterOrganize]));
+  await sw.evaluate((id) => chrome.tabs.remove(id), addTabs.d);
+  if (done) await actions.filter({ hasText: '撤销' }).click();
+  const expected = beforeOrganize.filter((t) => t.id !== addTabs.d);
+  const restored = await until(async () => (await statusText()) === '已恢复', 5000);
+  check('撤销恢复组名、颜色、折叠和原顺序，跳过已关标签', !!restored && JSON.stringify(await nativeLayout()) === JSON.stringify(expected) && (await sw.evaluate(async (id) => (await chrome.tabs.get(id)).groupId, addTabs.ignored)) === addTabs.mixed, JSON.stringify([await statusText(), expected, await nativeLayout()]));
+
+  // 模拟创建了新组、但还没改完组名时遇到 Chrome 错误。
+  await sw.evaluate(() => {
+    const real = chrome.tabGroups.update.bind(chrome.tabGroups);
+    chrome.tabGroups.update = (id, changes) => changes.title === '工作' ? Promise.reject(new Error('模拟写组失败')) : real(id, changes);
+    self.restoreGroupUpdate = () => { chrome.tabGroups.update = real; };
+  });
+  await panel.locator('#organize').click();
+  const rollback = await until(async () => (await statusText()) === '整理失败：模拟写组失败', 8000);
+  check('新组写到一半失败：回滚后才提示出错', !!rollback && JSON.stringify(await nativeLayout()) === JSON.stringify(expected), JSON.stringify([await statusText(), await nativeLayout()]));
+  await ctx.unroute(api);
+  await panel.evaluate(() => { window.restoreAiPermissions(); document.querySelector('#status').hidden = true; });
+  await sw.evaluate(async (ids) => {
+    self.restoreAiPermissions();
+    self.restoreGroupUpdate();
+    await chrome.tabs.remove(ids);
+    await chrome.storage.local.remove('ai.config');
+  }, [addTabs.pinned, addTabs.a, addTabs.b, addTabs.c, addTabs.ignored]);
+  await sleep(400);
+}
 
 console.log('置顶可以重命名');
 await panel.bringToFront();

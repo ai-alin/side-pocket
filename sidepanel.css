@@ -198,9 +198,12 @@ img { -webkit-user-drag: none; pointer-events: none; }
   cursor: pointer;
 }
 .sec-act:hover { background: var(--hover); color: var(--fg); }
-/* 标题行最右边的图标按钮（新建文件夹）：和下面文件夹行右端的箭头对在一条竖线上 */
+/* 标题行最右边的图标按钮：和下面行右端的箭头对齐 */
 .sec-act.sec-icon { display: grid; place-items: center; width: 24px; height: 24px; margin: -4px -6px -4px auto; padding: 0; border-radius: 6px; }
 .sec-act.sec-icon svg { width: 16px; height: 16px; }
+#organize.busy svg { animation: spin 900ms linear infinite; }
+#tabs.busy { opacity: .45; pointer-events: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
 
 /* ---------- 置顶 ---------- */
 .pinned-list {
@@ -563,8 +566,10 @@ body.is-dragging .folder-children-wrap, body.is-dragging .group-children-wrap, b
 }
 .status.warn { color: var(--warn); }
 /* 不写成 :not([hidden])：淡出的那一小段时间里布局也要保持不变 */
-.status { display: flex; align-items: center; gap: 10px; min-height: 40px; }
-.status-text { flex: 1; min-width: 0; }
+.status { display: flex; align-items: center; gap: 6px; min-height: 40px; }
+.status-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.status:has(.status-act + .status-act) { flex-wrap: wrap; }
+.status:has(.status-act + .status-act) .status-text { flex-basis: 100%; }
 .status-act {
   flex: none;
   padding: 4px 10px;
@@ -633,6 +638,7 @@ body.is-dragging .folder-children-wrap, body.is-dragging .group-children-wrap, b
 .settings-check input { flex: none; margin: 2px 0 0; accent-color: var(--accent); }
 .settings-field { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 3px 0; }
 .settings-field > span { flex: none; }
+.settings-field > .settings-input { flex: 0 1 220px; min-width: 0; }
 .settings-field select {
   flex: 0 1 150px;
   min-width: 0;
