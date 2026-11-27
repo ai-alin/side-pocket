@@ -11,6 +11,8 @@ import * as B from './bookmarks.js';
 import * as D from './devices.js';
 import * as C from './claims.js';
 import * as O from './organize.js';
+import Motion from './motion.js';
+import organizeMotion from './organize-motion.js';
 import { tr, getLang, setLang, LANG_KEY } from './i18n.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -215,14 +217,18 @@ async function resolveWindowId() {
   return null;
 }
 
+let tabReadVersion = 0;
+
 /** 这个窗口的标签、标签组和认领记录 */
 async function loadTabs() {
+  const version = ++tabReadVersion;
   const key = C.keyOf(winId);
   const [all, groups, s] = await Promise.all([
     chrome.tabs.query({}),
     winId == null ? [] : chrome.tabGroups.query({ windowId: winId }),
     chrome.storage.session.get([key, O.LOCKED_GROUPS_KEY]),
   ]);
+  if (version !== tabReadVersion) return;
   tabs = all.filter((t) => !isSelf(t));
   winTabs = tabs.filter((t) => t.windowId === winId).sort((a, b) => a.index - b.index);
   winGroups = new Map(groups.map((g) => [g.id, g]));
@@ -240,16 +246,18 @@ async function loadTabs() {
 const PARTS = ['tabs', 'saved', 'devices'];
 const dirty = new Set(PARTS);
 const LOADERS = { tabs: loadTabs, saved: loadSaved, devices: loadDevices };
+let tabsRefreshPaused = false;
 
 /** force：侧栏暂时看不见时也刷新（第一次加载） */
-async function refresh({ force = false } = {}) {
-  if (inflight || (document.hidden && !force)) {
+async function refresh({ force = false, organizeResult = false } = {}) {
+  if (!organizeResult && (inflight || (document.hidden && !force))) {
     stale = true;
     return;
   }
-  stale = false;
-  const need = [...dirty];
-  dirty.clear();
+  if (!organizeResult) stale = false;
+  const need = organizeResult ? ['tabs'] : [...dirty].filter((k) => k !== 'tabs' || !tabsRefreshPaused);
+  if (tabsRefreshPaused && !need.length) return;
+  need.forEach((k) => dirty.delete(k));
   try {
     if (winId == null) winId = await resolveWindowId();
     await Promise.all(need.map((k) => LOADERS[k]()));
@@ -257,13 +265,15 @@ async function refresh({ force = false } = {}) {
     need.forEach((k) => dirty.add(k)); // 没读成的下次再读
     throw e;
   }
-  render();
+  render(organizeResult);
 }
 
 let refreshTimer;
 /** parts：哪几块变了（'tabs' | 'saved' | 'devices'），不给就是全部 */
 function refreshSoon(parts = PARTS, ms = 60) {
-  for (const k of [].concat(parts)) dirty.add(k);
+  const keys = [].concat(parts);
+  for (const k of keys) dirty.add(k);
+  if (tabsRefreshPaused && keys.every((k) => k === 'tabs')) return;
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(refresh, ms);
 }
@@ -468,7 +478,7 @@ async function removeSaved(id) {
 
 /* ---------- 渲染 ---------- */
 
-function render() {
+function render(organizeResult = false) {
   v = M.view(state);
   buildIdx();
   const old = document.querySelector('input.rename');
@@ -482,7 +492,7 @@ function render() {
     else {
       renderPinned();
       renderSaved();
-      renderWindow();
+      if (!tabsRefreshPaused || organizeResult) renderWindow(organizeResult);
       renderDevices();
     }
   } finally {
@@ -898,7 +908,7 @@ function activeShown() {
   });
 }
 
-function renderWindow() {
+function renderWindow(organizeResult) {
   $('#tab-count').textContent = winTabs.length ? String(winTabs.length) : '';
   foldAllButton.hidden = !winGroups.size;
   const action = [...winGroups.values()].some((g) => !g.collapsed) ? 'collapseAll' : 'expandAll';
@@ -921,7 +931,10 @@ function renderWindow() {
     while (i < winTabs.length && winTabs[i].groupId === group.id) members.push(winTabs[i++]);
     rows.push(groupWell(group, members));
   }
+  const before = organizeResult ? organizeMotion.captureReflow() : null;
   patchChildren($('#tabs'), rows);
+  if (organizeResult) organizeMotion.playReflow(before);
+  else organizeMotion.paintReflow();
   // 当前标签换了（在 Chrome 标签栏里点的、快捷键切的）：把它那一行滚进视野。不滚的情况：
   // - 刚打开侧栏（先看到最上面的置顶和收藏）
   // - 人正在用侧栏（点了上面的收藏，列表不该从手底下跑掉）
@@ -930,7 +943,7 @@ function renderWindow() {
   if (active === shownActive) return;
   const first = shownActive === undefined;
   shownActive = active;
-  if (active == null || first || drag || usingPanel() || activeShown()) return;
+  if (active == null || first || organizing || drag || usingPanel() || activeShown()) return;
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches || document.visibilityState !== 'visible';
   document.querySelector(`#tabs .row.tab[data-tab="${active}"]`)?.scrollIntoView({ block: 'nearest', behavior: calm ? 'auto' : 'smooth' });
 }
@@ -1848,6 +1861,7 @@ async function organizeTabs(mode = 'merge', closeIds = []) {
   organizing = true;
   organizeButton.disabled = true;
   const list = $('#tabs');
+  let resumeTimer;
   try {
     const base = O.normalizeBase(aiBaseInput.value.trim() || O.DEFAULT_BASE);
     const saving = aiSave;
@@ -1865,25 +1879,35 @@ async function organizeTabs(mode = 'merge', closeIds = []) {
     if (tabs.length < 3) return showStatus(tr('aiTooFew'), 'info', 3500);
     const folders = aiConfig.useFolders === false ? [] : Object.values(state.nodes)
       .filter((n) => n.type === 'folder').map(({ title, color }) => ({ title, color }));
-    organizeButton.classList.add('busy');
-    list.classList.add('busy');
+    // Chrome 会在写组的每一步发事件。等整批写完，再一次性换成最新的列表。
+    tabsRefreshPaused = true;
+    tabReadVersion++; // 丢掉暂停前还在路上的读取
+    dirty.add('tabs');
+    resumeTimer = setTimeout(() => {
+      tabsRefreshPaused = false;
+      refreshSoon('tabs', 0);
+    }, 90_000);
     list.inert = true;
-    showStatus(tr('aiWorking', tabs.length));
+    if (secCollapsed.window) toggleSection('window');
+    $('#window-section > .sec-head').scrollIntoView({ block: 'start', behavior: Motion.reduce ? 'auto' : 'smooth' });
+    organizeMotion.begin(tr('aiWorking', tabs.length));
     const result = await aiOp('aiOrganize', { base, windowId: winId, tabs, folders, lang: getLang(), mode, lockedGroupIds: [...locked] });
-    showStatus(tr('aiDone', result.groups, result.fromFolders, result.ungrouped, result.added), 'info', 10000, { label: tr('undo'), run: undoOrganize });
+    await refresh({ organizeResult: true }).catch((e) => console.warn('[side-pocket] 整理后读取标签失败', e));
+    organizeMotion.showResult(tr('aiDone', result.groups, result.fromFolders, result.ungrouped, result.added));
   } catch (e) {
-    showStatus(tr('aiFailed', e.message), 'warn', 8000);
+    organizeMotion.showResult(tr('aiFailed', e.message), true);
   } finally {
+    clearTimeout(resumeTimer);
+    tabsRefreshPaused = false;
     organizing = false;
     organizeButton.disabled = false;
-    organizeButton.classList.remove('busy');
-    list.classList.remove('busy');
     list.inert = false;
-    refreshSoon('tabs');
+    if (dirty.size) refreshSoon([...dirty]);
   }
 }
 
 function startOrganize(mode) {
+  if (document.documentElement.classList.contains('booting')) return;
   setSettingsOpen(false);
   hideMenu();
   if (!aiConfig.key) return showStatus(tr('aiMissingKey'), 'warn', 8000, {
@@ -1951,7 +1975,13 @@ function setupAiUi() {
 
   organizeButton.addEventListener('click', (e) => {
     e.stopPropagation();
+    organizeMotion.pressWand();
     startOrganize('merge');
+  });
+  organizeMotion.undoButton.addEventListener('click', (e) => {
+    e.stopPropagation();
+    organizeMotion.hideResult();
+    undoOrganize();
   });
   organizeButton.addEventListener('contextmenu', (e) => {
     e.preventDefault();

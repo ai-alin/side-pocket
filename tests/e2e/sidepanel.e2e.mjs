@@ -547,7 +547,8 @@ const [pick1, pick2] = await sw.evaluate(async (w) => { const out = []; for (con
 await sleep(1500);
 const pickRow = (id) => panel.locator(`#tabs .row.tab[data-tab="${id}"]`);
 const clickAct = async (id, act) => { await pickRow(id).hover(); await pickRow(id).locator(`[data-act=${act}]`).click(); await sleep(400); };
-const statusText = () => panel.locator('#status .status-text').textContent();
+const statusText = () => panel.evaluate(() => document.querySelector('#organize-morph:not([hidden]) .organize-text')?.textContent
+  || document.querySelector('#status .status-text')?.textContent || '');
 await clickAct(pick1, 'save');
 const pickItems = await panel.locator('#menu button').allTextContents();
 check('点「收藏」：弹出菜单，可以选顶层、已有的文件夹或新建文件夹', (await panel.locator('#menu .menu-label').textContent()) === '收藏到' && JSON.stringify(pickItems) === '["收藏顶层","工作","新建文件夹…"]' && !(await bmList()).some((x) => x.includes('pick1')), JSON.stringify(pickItems));
@@ -655,7 +656,7 @@ console.log('一键整理标签页');
     { title: '工作', color: 'blue', tabIds: [addTabs.a, addTabs.b, addTabs.pinned, addTabs.ignored, addTabs.lockA, addTabs.lockB] },
   ];
   let release;
-  const allowAnswer = new Promise((r) => { release = r; });
+  let allowAnswer = new Promise((r) => { release = r; });
   let rejectPing = false;
   await ctx.route(api, async (r) => {
     const req = r.request();
@@ -706,14 +707,29 @@ console.log('一键整理标签页');
   await panel.keyboard.press('Escape');
   await rebuild();
   const actions = panel.locator('#status .status-act');
+  const morph = panel.locator('#organize-morph');
+  const undo = morph.getByRole('button', { name: '撤销' });
+  const canvas = panel.locator('canvas#organize-fx');
   check('发现重复标签：给出两个动作，选择前没有发请求', (await statusText()) === '有 1 个标签是重复打开的，关掉它们再整理？' && JSON.stringify(await actions.allTextContents()) === '["关掉再整理","直接整理"]' && requests.length === 2);
+  await panel.evaluate(() => {
+    const raf = window.requestAnimationFrame;
+    window.organizeFrames = 0;
+    window.requestAnimationFrame = (callback) => raf((now) => { window.organizeFrames++; callback(now); });
+    window.restoreRaf = () => { window.requestAnimationFrame = raf; };
+  });
   await actions.filter({ hasText: '关掉再整理' }).click();
   try {
-    check('整理时魔棒和列表进入忙碌状态', !!(await until(async () => (await panel.locator('#organize.busy[disabled]').count()) === 1 && (await panel.locator('#tabs.busy').count()) === 1 && /^正在整理/.test(await statusText()), 5000)));
+    check('整理等待时列表不可点，圆圈和点阵画布可见', !!(await until(async () => await panel.locator('#organize').isDisabled()
+      && await panel.locator('#tabs[inert]').count() === 1 && await morph.isVisible() && await canvas.isVisible(), 5000)));
+    const pendingTab = await sw.evaluate(async (windowId) => (await chrome.tabs.create({ windowId, active: false })).id, panelWin);
+    await sleep(300);
+    check('整理期间收到 Chrome 标签事件，窗口列表保持原样', !(await shownTabs()).includes(String(pendingTab)));
+    await sw.evaluate((id) => chrome.tabs.remove(id), pendingTab);
   } finally {
     release();
   }
-  const done = await until(async () => /^已分成 2 组（1 组按你的收藏文件夹）/.test(await statusText()), 8000);
+  const done = await until(async () => /^已分成 2 组（1 组按你的收藏文件夹）/.test(await statusText()) && await undo.isVisible(), 8000);
+  check('整理完成后 10 秒内药丸可见，并有撤销按钮', !!done && await morph.isVisible());
   const sent = requests[2]?.body.messages[1] && JSON.parse(requests[2].body.messages[1].content);
   check('模型只收到参与标签和收藏文件夹名，网址裁掉查询与片段', !!sent && sent.folders.includes('工作') && sent.tabs.find((t) => t.id === addTabs.a)?.url === 'http://site.test/org-a' && sent.tabs.every((t) => ![addTabs.pinned, addTabs.ignored, addTabs.dup].includes(t.id) && !t.url.startsWith('chrome')));
   const afterOrganize = await nativeLayout();
@@ -724,8 +740,21 @@ console.log('一键整理标签页');
   check('重新整理全部：模型没收到锁定组的标签，Chrome 里的锁定组原样保留', !!sent && !sent.existingGroups && sent.tabs.every((t) => ![addTabs.lockA, addTabs.lockB].includes(t.id)) && lock.title === '锁住的组' && lock.color === 'orange' && lock.collapsed && JSON.stringify(afterOrganize.filter((t) => t.group?.title === lock.title).map((t) => t.id)) === JSON.stringify([addTabs.lockA, addTabs.lockB]));
   const leftOrder = beforeOrganize.filter((t) => !t.group && ![addTabs.pinned, addTabs.e, addTabs.f].includes(t.id)).map((t) => t.id);
   check('整理顺序：固定标签、新组按模型顺序、旧组保持相对顺序、散落标签最后', JSON.stringify(afterOrganize.slice(0, 8).map((t) => t.id)) === JSON.stringify([addTabs.pinned, addTabs.e, addTabs.f, addTabs.a, addTabs.b, addTabs.ignored, addTabs.lockA, addTabs.lockB]) && JSON.stringify(afterOrganize.slice(8).map((t) => t.id)) === JSON.stringify([addTabs.c, ...leftOrder].sort((a, b) => beforeOrganize.findIndex((t) => t.id === a) - beforeOrganize.findIndex((t) => t.id === b))), JSON.stringify(afterOrganize));
+  const settled = await until(async () => await canvas.isHidden() && await same() && await panel.locator('#tabs').evaluate((list) =>
+    !list.classList.contains('reflowing') && ![...list.querySelectorAll('.row.tab, .group-well, .group-head')].some((el) =>
+      el.style.transform || el.style.opacity || el.style.getPropertyValue('--wa'))), 3000);
+  check('重排后和 Chrome 同顺序，画布隐藏，临时样式已清理', !!settled);
+  const frameCount = () => panel.evaluate(() => window.organizeFrames);
+  const idleFrames = await until(async () => {
+    const n = await frameCount();
+    await sleep(150);
+    return (await frameCount()) === n;
+  }, 2500);
+  check('药丸停留时，静止后不再请求动画帧', !!idleFrames && await morph.isVisible());
+  await panel.evaluate(() => window.restoreRaf());
   await sw.evaluate((id) => chrome.tabs.remove(id), addTabs.d);
-  if (done) await actions.filter({ hasText: '撤销' }).click();
+  if (done) await undo.click();
+  check('点击撤销立即收掉整理药丸', await morph.isHidden());
   const expected = beforeOrganize.filter((t) => t.id !== addTabs.d);
   const restored = await until(async () => (await statusText()) === '已恢复', 5000);
   check('撤销恢复组名、颜色、折叠和原顺序，跳过已关标签', !!restored && JSON.stringify(await nativeLayout()) === JSON.stringify(expected) && (await sw.evaluate(async (id) => (await chrome.tabs.get(id)).groupId, addTabs.ignored)) === addTabs.mixed, JSON.stringify([await statusText(), expected, await nativeLayout()]));
@@ -748,7 +777,15 @@ console.log('一键整理标签页');
   const beforeMerge = await nativeLayout();
   modelGroups = [{ title: ' 工作 ', color: 'green', tabIds: [addTabs.a, addTabs.b, addTabs.e] }];
   await panel.locator(`#tabs > .row.tab[data-tab="${addTabs.e}"]`).waitFor();
+  await panel.emulateMedia({ reducedMotion: 'reduce' });
+  allowAnswer = new Promise((r) => { release = r; });
   await panel.locator('#organize').click();
+  try {
+    check('减少动态效果时，整理等待期间画布始终隐藏', !!(await until(async () => requests.length === 5 && await morph.isVisible()
+      && await panel.locator('#tabs[inert]').count() === 1, 5000)) && await canvas.isHidden());
+  } finally {
+    release();
+  }
   const merged = await until(async () => (await statusText()).includes('，1 个补进了已有的组'), 8000);
   const mergeSent = requests[4]?.body.messages[1] && JSON.parse(requests[4].body.messages[1].content);
   const members = await sw.evaluate(async ([inWork, other]) => {
@@ -757,8 +794,11 @@ console.log('一键整理标签页');
   }, [workGroup, addTabs.b]);
   check('魔棒左键增量整理：只把新标签补进「工作」的原组，保留组名、颜色、折叠和旧成员', !!merged && members.title === '工作' && members.color === 'purple' && members.collapsed && members.ids.includes(addTabs.e) && members.ids.includes(addTabs.a) && members.ids.includes(addTabs.c) && members.other === addTabs.mixed, JSON.stringify([await statusText(), members, mergeSent]));
   check('增量请求带已有组和成员，省略锁定组和它的标签', mergeSent?.existingGroups.some((g) => g.id === workGroup && g.title === '工作' && g.color === 'purple' && g.tabIds.includes(addTabs.a)) && mergeSent.existingGroups.every((g) => g.id !== addTabs.locked) && mergeSent.tabs.every((t) => ![addTabs.lockA, addTabs.lockB].includes(t.id)), JSON.stringify(mergeSent));
-  if (merged) await actions.filter({ hasText: '撤销' }).click();
-  check('撤销增量整理：新成员回到组外原位，已有组 ID 保持', !!(await until(async () => (await statusText()) === '已恢复')) && JSON.stringify(await nativeLayout()) === JSON.stringify(beforeMerge) && await sw.evaluate(async (id) => (await chrome.tabs.get(id)).groupId, addTabs.a) === workGroup, JSON.stringify(await nativeLayout()));
+  if (merged) await undo.click();
+  await panel.emulateMedia({ reducedMotion: null });
+  const mergeRestored = await until(async () => (await statusText()) === '已恢复'
+    && JSON.stringify(await nativeLayout()) === JSON.stringify(beforeMerge), 5000);
+  check('撤销增量整理：新成员回到组外原位，已有组 ID 保持', !!mergeRestored && await sw.evaluate(async (id) => (await chrome.tabs.get(id)).groupId, addTabs.a) === workGroup, JSON.stringify(await nativeLayout()));
   await ctx.unroute(api);
   await panel.evaluate(() => { window.restoreAiPermissions(); document.querySelector('#status').hidden = true; });
   await sw.evaluate(async (ids) => {

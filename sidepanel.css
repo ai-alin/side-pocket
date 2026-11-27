@@ -202,9 +202,6 @@ img { -webkit-user-drag: none; pointer-events: none; }
 .sec-act.sec-icon { display: grid; place-items: center; width: 24px; height: 24px; margin: -4px -6px -4px auto; padding: 0; border-radius: 6px; }
 .sec-act.sec-icon svg { width: 16px; height: 16px; }
 #fold-all:not([hidden]) + #organize { margin-left: 0; }
-#organize.busy svg { animation: spin 900ms linear infinite; }
-#tabs.busy { opacity: .45; pointer-events: none; }
-@keyframes spin { to { transform: rotate(360deg); } }
 
 /* ---------- 置顶 ---------- */
 .pinned-list {
@@ -437,7 +434,7 @@ img { -webkit-user-drag: none; pointer-events: none; }
 .row.group-head.untitled .title { color: var(--muted); font-weight: var(--fw); }
 .group-well {
   position: relative;
-  --base: color-mix(in srgb, var(--fc) var(--tint-p), var(--solid-bg));
+  --base: color-mix(in srgb, var(--fc) calc(var(--tint-p) * var(--wa, 1)), var(--solid-bg));
   margin: 3px 0;
   border-radius: 10px;
   background: var(--base);
@@ -454,7 +451,7 @@ img { -webkit-user-drag: none; pointer-events: none; }
   width: 2px;
   border-radius: 1px;
   background: var(--fc);
-  opacity: .55;
+  opacity: calc(.55 * var(--wa, 1));
   pointer-events: none;
 }
 .group-children::after { content: ""; display: block; height: 4px; }
@@ -556,12 +553,19 @@ body.is-dragging .folder-children-wrap, body.is-dragging .group-children-wrap, b
 .sync-state.warn { color: var(--warn); }
 .sync-state.warn::before { background: var(--warn); }
 .sync-state.off::before { background: var(--dim); }
-.status {
+.status-stack {
   position: fixed;
   left: 8px;
   right: 8px;
   bottom: 50px;
   z-index: 13; /* 在设置面板上面：在设置里改了东西，提示要看得见 */
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  pointer-events: none;
+}
+.status {
+  pointer-events: auto;
   padding: 8px 8px 8px 12px;
   border: 1px solid var(--line);
   border-radius: var(--r-l);
@@ -588,6 +592,59 @@ body.is-dragging .folder-children-wrap, body.is-dragging .group-children-wrap, b
   cursor: pointer;
 }
 .status-act:hover { background: var(--accent-soft); }
+
+/* 整理时只在窗口列表的可视范围画点阵，浮层仍然盖在画布上面。 */
+#organize-fx { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; }
+#tabs { position: relative; } /* 点阵用行相对列表的偏移先筛一遍 */
+#scroll:has(#tabs[inert]) { overflow-anchor: none; } /* 整理后换行时，不跟着旧行滚动 */
+/* 标签滑入新组时允许跨过组边缘；折叠的组仍然裁掉自己的标签。 */
+#tabs.reflowing .group-well:not(.collapsed) .group-children { overflow: visible; }
+
+/* 圆圈撑成药丸。弹簧通过变量控制宽度、底色和各层的显隐。 */
+.organize-morph {
+  --mix: var(--ok);
+  --tint: 0;
+  position: relative;
+  justify-self: center;
+  width: clamp(40px, calc(40px + (100% - 40px) * var(--wide, 0)), calc(100% + 12px));
+  height: 40px;
+  border: 1px solid color-mix(in srgb, var(--mix) calc(45% * var(--tint)), var(--line));
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--mix) calc(14% * var(--tint)), var(--float));
+  box-shadow: var(--float-shadow);
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+.organize-morph.bad { --mix: var(--warn); }
+.organize-spin {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  opacity: 0;
+  background: conic-gradient(transparent 0 10%, var(--accent) 85%, transparent 85%);
+  mask: radial-gradient(circle closest-side, transparent 66%, #000 70%);
+}
+.organize-working { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.organize-done {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px 0 12px;
+  font-size: var(--fs-s);
+  white-space: nowrap;
+  opacity: 0;
+}
+.organize-done svg { width: 16px; height: 16px; fill: none; stroke: var(--mix); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.organize-done path { stroke-dasharray: 1; stroke-dashoffset: 1; }
+.organize-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.organize-morph.bad .organize-text { color: var(--warn); }
+.organize-done:not([inert]) { pointer-events: auto; }
 
 /* ---------- 设置 ---------- */
 .settings-pop {

@@ -71,6 +71,8 @@
     </footer>
   </main>
 
+  <canvas id="organize-fx" aria-hidden="true" hidden></canvas>
+
   <div id="settings-pop" class="settings-pop" hidden>
     <!-- 外观：只对这台电脑生效（每台电脑装的字体不一样） -->
     <div class="settings-title" data-i18n="appearance"></div>
@@ -118,7 +120,19 @@
   </div>
 
   <div id="drop-line" class="drop-line" hidden></div>
-  <div id="status" class="status" hidden></div>
+  <div class="status-stack">
+    <!-- 整理提示和普通提示可以同时出现；圆圈只给读屏播报进度。 -->
+    <div id="organize-morph" class="organize-morph" hidden>
+      <span class="organize-spin" aria-hidden="true"></span>
+      <span class="organize-working" role="status"></span>
+      <div class="organize-done" inert>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path pathLength="1" /></svg>
+        <span class="organize-text" role="status"></span>
+        <button class="status-act" type="button" data-i18n="undo" hidden></button>
+      </div>
+    </div>
+    <div id="status" class="status" hidden></div>
+  </div>
   <div id="menu" class="menu" hidden></div>
   <script type="module" src="sidepanel.js"></script>
 </body>
