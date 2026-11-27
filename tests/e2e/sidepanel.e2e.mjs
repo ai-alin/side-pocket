@@ -57,7 +57,7 @@ check('点工具栏图标 / 按快捷键：打开或关闭侧边栏', behavior.o
 const manifest = await sw.evaluate(() => chrome.runtime.getManifest());
 check('名字是 Side Pocket', manifest.name === 'Side Pocket' && ['打开或关闭 Side Pocket', 'Open or close Side Pocket'].includes(manifest.action.default_title) && manifest.default_locale === 'en' && !manifest.description.includes('__MSG'), manifest.name);
 check('不申请「读取和修改所有网站」，不往网页里注入', !manifest.host_permissions && !manifest.content_scripts && !manifest.permissions.includes('scripting'));
-check('只申请用得到的权限', JSON.stringify([...manifest.permissions].sort()) === JSON.stringify(['alarms', 'bookmarks', 'favicon', 'fontSettings', 'sidePanel', 'storage', 'tabs']), JSON.stringify(manifest.permissions));
+check('只申请用得到的权限', JSON.stringify([...manifest.permissions].sort()) === JSON.stringify(['alarms', 'bookmarks', 'favicon', 'fontSettings', 'sidePanel', 'storage', 'tabGroups', 'tabs']), JSON.stringify(manifest.permissions));
 
 const site = await ctx.newPage();
 await site.goto('http://site.test/a');
@@ -103,6 +103,26 @@ await panel.locator('#menu button', { hasText: '复制链接' }).click();
 await sleep(500);
 const clip = await panel.evaluate(() => window.__clip);
 check('右键「复制链接」：不申请剪贴板权限也能复制', JSON.stringify(clip) === '["ok:http://site.test/a2"]' && (await panel.locator('#status').textContent()) === '已复制链接', JSON.stringify(clip));
+
+console.log('这个窗口：Chrome 标签组');
+const groupTabs = (await chromeTabs()).slice(0, 2).map(Number);
+const groupId = await sw.evaluate(async (tabIds) => {
+  const id = await chrome.tabs.group({ tabIds });
+  await chrome.tabGroups.update(id, { title: '测试组', color: 'cyan' });
+  return id;
+}, groupTabs);
+await sleep(1500);
+const groupWell = panel.locator(`#tabs .group-well[data-group-well="${groupId}"]`);
+const groupHead = groupWell.locator('.row.group-head');
+check('Chrome 建组：侧栏显示组名和颜色', (await groupHead.count()) === 1 && (await groupHead.locator('.title').textContent()) === '测试组' && (await groupWell.getAttribute('style'))?.includes('var(--c-cyan)'));
+const groupRows = await groupWell.locator('.group-children .row.tab').evaluateAll((rows) => rows.map((r) => Number(r.dataset.tab)));
+check('组内标签在组容器里，所有标签的顺序仍和 Chrome 一样', JSON.stringify(groupRows) === JSON.stringify(groupTabs) && (await same()), JSON.stringify([groupRows, groupTabs]));
+await sw.evaluate((id) => chrome.tabGroups.update(id, { collapsed: true }), groupId);
+await sleep(1500);
+check('Chrome 折叠：侧栏组容器和组头同步折叠', (await panel.locator('#tabs .group-well.collapsed').count()) === 1 && (await groupHead.getAttribute('aria-expanded')) === 'false');
+await sw.evaluate((ids) => chrome.tabs.ungroup(ids), groupTabs);
+await sleep(1500);
+check('Chrome 解散：组头消失，标签和顺序仍和 Chrome 一样', (await panel.locator('#tabs .row.group-head').count()) === 0 && (await same()));
 
 console.log('当前标签自动滚进视野');
 check('侧栏里没有自己的关闭按钮（Chrome 侧边栏标题栏上已经有 ✕）', (await panel.locator('#toggle-collapse').count()) === 0);

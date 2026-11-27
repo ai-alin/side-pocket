@@ -1,6 +1,6 @@
 /* Side Pocket · 贴近 Chrome 自己的侧边栏：平的底色、细线、不用阴影分层。
  * 字号 3 种（13 / 12 / 11）、字重 2 种（400 / 500）、圆角 2 种（8 / 12，小按钮和输入框 6）。
- * 颜色只给有含义的东西：开着（强调色小圆点）、当前标签（淡强调色底）、文件夹颜色、警告。
+ * 颜色只给有含义的东西：开着（强调色小圆点）、当前标签（淡强调色底）、文件夹和标签组颜色、警告。
  * 设计过程见 design/preview-v5.html（A 版）。
  */
 :root {
@@ -324,7 +324,7 @@ img { -webkit-user-drag: none; pointer-events: none; }
 }
 .row:hover .actions, .row.menu-open .actions { display: flex; }
 .row:has(input.rename) .actions { display: none; }
-.row.folder .actions { right: 26px; }
+.row.folder .actions, .row.group-head .actions { right: 26px; }
 .row .actions button {
   width: 24px;
   height: 24px;
@@ -421,6 +421,36 @@ img { -webkit-user-drag: none; pointer-events: none; }
 #saved:hover .folder-children::before, body.is-dragging .folder-children::before { opacity: 1; }
 .folder-children > .empty { padding-left: 8px; }
 
+/* ---------- 标签组 ---------- */
+.row.group-head .group-dot { width: 10px; height: 10px; flex: none; margin: 0 3px; border-radius: 50%; background: var(--fc); }
+.row.group-head .title { font-weight: var(--fw-strong); }
+.row.group-head:hover .cnt, .row.group-head.menu-open .cnt { visibility: hidden; }
+.row.group-head:not(.is-collapsed) .caret { transform: rotate(90deg); }
+.row.group-head.untitled .title { color: var(--muted); font-weight: var(--fw); }
+.group-well {
+  position: relative;
+  --base: color-mix(in srgb, var(--fc) var(--tint-p), var(--solid-bg));
+  margin: 3px 0;
+  border-radius: 10px;
+  background: var(--base);
+}
+.group-children-wrap { display: grid; grid-template-rows: 1fr; transition: grid-template-rows 200ms var(--ease); }
+.group-well.collapsed > .group-children-wrap { grid-template-rows: 0fr; }
+.group-children { position: relative; min-height: 0; overflow: hidden; padding-left: var(--indent); }
+.group-children::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--gx) - 1px);
+  top: 2px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--fc);
+  opacity: .55;
+  pointer-events: none;
+}
+.group-children::after { content: ""; display: block; height: 4px; }
+
 .empty { padding: 8px; font-size: var(--fs-s); color: var(--muted); }
 
 /* ---------- 拖拽 ---------- */
@@ -439,7 +469,7 @@ img { -webkit-user-drag: none; pointer-events: none; }
 }
 body.is-dragging { cursor: grabbing; }
 body.is-dragging .row:hover { background: transparent; }
-body.is-dragging .folder-children-wrap, body.is-dragging .tile { transition: none !important; }
+body.is-dragging .folder-children-wrap, body.is-dragging .group-children-wrap, body.is-dragging .tile { transition: none !important; }
 
 /* ---------- 浮层的出现和消失：菜单、底部提示、设置 ---------- */
 /* 淡入并轻轻到位，消失时淡出。只用透明度和位移（不缩放：菜单要按自己的真实大小定位）。

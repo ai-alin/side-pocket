@@ -1,6 +1,6 @@
 // 侧栏界面。放在 Chrome 侧边栏里，每个窗口一个。分四块，各读各的数据：
 //   置顶、收藏   Chrome 书签（bookmarks.js）；修改发给后台
-//   这个窗口     直接读 chrome.tabs，和 Chrome 标签栏一模一样（包括顺序、新标签页、设置页），不加工
+//   这个窗口     直接读 chrome.tabs 和 chrome.tabGroups，顺序和折叠状态跟随 Chrome 标签栏
 //   其他电脑     读 chrome.storage.sync 里别的电脑上传的清单（devices.js），只读
 // 置顶 / 收藏和标签的对应关系见 claims.js：只看这个窗口，每个最多认领一个标签，认领后跟着标签走。
 // 其他电脑的网页：网址在这个窗口里开着，就标「已开着」。
@@ -15,11 +15,13 @@ const $ = (sel) => document.querySelector(sel);
 const SELF_PREFIX = chrome.runtime.getURL('');
 const DEV_COLLAPSE_KEY = 'ui.deviceCollapsed'; // storage.local：{ 设备 id: true }
 const SEC_KEY = 'ui.sectionCollapsed'; // storage.local：{ pinned | saved | window | devices: true }，折叠着的区块
+const NO_GROUP = chrome.tabGroups.TAB_GROUP_ID_NONE;
 
 let state = M.emptyState(); // 置顶和收藏
 let v = M.view(state);
 let tabs = []; // 所有窗口的标签（不含侧栏自己）
 let winTabs = []; // 这个窗口的标签，按标签栏顺序
+let winGroups = new Map(); // 这个窗口的标签组，按组 id 查找
 let winId = null; // 侧栏所在窗口
 let winUrls = new Set(); // 这个窗口开着的网址
 let claimsRaw = {}; // 这个窗口的认领记录 { 节点 id: 标签 id }
@@ -27,7 +29,7 @@ let idx = C.buildIndex([], []); // 置顶 / 收藏 ↔ 这个窗口的标签
 let devices = []; // 其他电脑
 let selfId = '';
 let devCollapsed = {};
-let renaming = null; // 正在重命名的收藏 id
+let renaming = null; // 正在重命名的收藏 id（字符串）或标签组 id（数字）
 let drag = null; // { kind: 'node', id } | { kind: 'tab', tabId } | { kind: 'remote', url, title }
 let inflight = 0; // 已在本地生效、后台还没确认的操作数
 let stale = false;
@@ -148,6 +150,8 @@ function showStatus(text, kind = 'info', ms = 0, action = null) {
   if (ms) statusTimer = setTimeout(() => (s.hidden = true), ms);
 }
 
+const showOpError = (e) => showStatus(tr('opFailed', e?.message || e), 'warn', 3000);
+
 const syncMsg = (st) => (['quota', 'rate', 'error'].includes(st) ? tr('sync_' + st) : '');
 
 function showSync(st) {
@@ -181,7 +185,7 @@ async function loadSaved() {
     return {};
   });
   state = { nodes };
-  if (renaming && !state.nodes[renaming]) renaming = null;
+  if (typeof renaming === 'string' && !state.nodes[renaming]) renaming = null;
 }
 
 async function loadDevices() {
@@ -201,12 +205,18 @@ async function resolveWindowId() {
   return null;
 }
 
-/** 这个窗口的标签，和它们的认领记录 */
+/** 这个窗口的标签、标签组和认领记录 */
 async function loadTabs() {
   const key = C.keyOf(winId);
-  const [all, s] = await Promise.all([chrome.tabs.query({}), chrome.storage.session.get(key)]);
+  const [all, groups, s] = await Promise.all([
+    chrome.tabs.query({}),
+    winId == null ? [] : chrome.tabGroups.query({ windowId: winId }),
+    chrome.storage.session.get(key),
+  ]);
   tabs = all.filter((t) => !isSelf(t));
   winTabs = tabs.filter((t) => t.windowId === winId).sort((a, b) => a.index - b.index);
+  winGroups = new Map(groups.map((g) => [g.id, g]));
+  if (typeof renaming === 'number' && !winGroups.has(renaming)) renaming = null;
   winUrls = new Set(winTabs.map((t) => M.normUrl(tabUrl(t))));
   claimsRaw = s[key] || {};
 }
@@ -447,7 +457,7 @@ function render() {
   v = M.view(state);
   buildIdx();
   const old = document.querySelector('input.rename');
-  const draft = old && old.dataset.id === renaming ? { value: old.value, start: old.selectionStart, end: old.selectionEnd } : null;
+  const draft = old && old.dataset.id === String(renaming) ? { value: old.value, start: old.selectionStart, end: old.selectionEnd } : null;
   rendering = true;
   try {
     const searching = !!query;
@@ -478,10 +488,10 @@ function render() {
 
 /* ---------- 增量更新 DOM ---------- */
 // 每次渲染先生成新节点，再和页面上已有的对比，只改有变化的地方：
-// 同一个条目（data-id / data-folder / data-tab / data-remote / data-device）复用原来的元素，
+// 有 key 的条目复用原来的元素，
 // 网站图标不会重新加载，鼠标下面的那一行也不会闪；拖拽中的元素也不会被换掉。
 
-const KEY_ATTRS = ['data-id', 'data-folder', 'data-tab', 'data-remote', 'data-device'];
+const KEY_ATTRS = ['data-id', 'data-folder', 'data-tab', 'data-remote', 'data-device', 'data-group', 'data-group-well'];
 
 function keyOf(n) {
   if (n.nodeType !== 1) return null;
@@ -658,8 +668,8 @@ function renderSaved() {
   patchChildren($('#saved'), rows);
 }
 
-function titleNode(n) {
-  if (renaming !== n.id) return el('span', { class: 'title' }, displayTitle(n));
+function titleNode(n, title = displayTitle(n), rename = (t) => t ? op('rename', { id: n.id, title: t }) : render()) {
+  if (renaming !== n.id) return el('span', { class: 'title' }, title);
   const input = el('input', { class: 'rename', value: n.title || '', 'data-id': n.id });
   let done = false;
   const finish = (ok) => {
@@ -667,7 +677,7 @@ function titleNode(n) {
     done = true;
     renaming = null;
     const t = input.value.trim();
-    if (ok && t && t !== n.title) op('rename', { id: n.id, title: t });
+    if (ok && t !== (n.title || '')) rename(t);
     else render();
   };
   input.addEventListener('keydown', (e) => {
@@ -719,20 +729,42 @@ function folderRow(n) {
   );
 }
 
-/** 这个窗口：和 Chrome 标签栏一模一样，一个标签一行 */
 /**
- * 「移到顶部」要把这个标签挪到哪：这个窗口的第一个。Chrome 的固定标签永远排在最前面，
- * 普通标签不能插到它们前面，所以普通标签是挪到固定标签后面的第一个。已经在那了返回 null。
+ * 「移到顶部」：组内移到本组开头，普通标签移到固定标签之后，固定标签移到窗口开头。
  */
 function topSpot(t) {
-  const first = t.pinned ? winTabs[0] : winTabs.find((x) => !x.pinned);
+  const first = t.groupId !== NO_GROUP ? winTabs.find((x) => x.groupId === t.groupId)
+    : t.pinned ? winTabs[0] : winTabs.find((x) => !x.pinned);
   return first && first.id !== t.id ? first : null;
 }
+
+const moveTopLabel = (t) => tr(t.groupId === NO_GROUP ? 'moveToTop' : 'moveToGroupTop');
 
 function moveToTop(t) {
   const first = topSpot(t);
   if (!first) return;
-  return chrome.tabs.move(t.id, { index: first.index }).catch((e) => showStatus(tr('opFailed', e?.message || e), 'warn', 3000));
+  return chrome.tabs.move(t.id, { index: first.index }).catch(showOpError);
+}
+
+function updateGroup(id, changes) {
+  return chrome.tabGroups.update(id, changes).catch(showOpError);
+}
+
+function toggleGroup(g) {
+  return updateGroup(g.id, { collapsed: !g.collapsed });
+}
+
+async function leaveGroup(t) {
+  try {
+    await chrome.tabs.ungroup(t.id);
+    // Chrome 可能已经挪过标签，按移出之后的位置计算。
+    const current = (await chrome.tabs.query({ windowId: t.windowId })).sort((a, b) => a.index - b.index);
+    const tab = current.find((x) => x.id === t.id);
+    const last = current.findLast((x) => x.groupId === t.groupId);
+    if (tab && last) await moveNextTo(tab, last, true);
+  } catch (e) {
+    showOpError(e);
+  }
 }
 
 function tabRow(t) {
@@ -753,11 +785,37 @@ function tabRow(t) {
     el(
       'span',
       { class: 'actions' },
-      topSpot(t) ? actBtn('top', tr('moveToTop'), SVG.top) : null,
+      topSpot(t) ? actBtn('top', moveTopLabel(t), SVG.top) : null,
       web ? actBtn('save', tr('save'), SVG.save) : null,
       web ? actBtn('pin', tr('pin'), SVG.pin) : null,
       actBtn('close', tr('closeTab'), SVG.x),
     ),
+  );
+}
+
+function groupWell(g, members) {
+  const name = g.title || tr('untitledGroup');
+  return el(
+    'div',
+    { class: 'group-well' + (g.collapsed ? ' collapsed' : ''), 'data-group-well': g.id, style: `--fc:var(--c-${g.color})` },
+    el(
+      'div',
+      {
+        class: 'row group-head' + (g.collapsed ? ' is-collapsed' : '') + (g.title ? '' : ' untitled'),
+        'data-group': g.id,
+        title: tr('groupTip', name),
+        'aria-expanded': String(!g.collapsed),
+      },
+      el('span', { class: 'group-dot' }),
+      titleNode(g, name, (title) => {
+        render();
+        updateGroup(g.id, { title });
+      }),
+      el('span', { class: 'cnt' }, el('span', { class: 'n' }, String(members.length))),
+      el('span', { class: 'actions' }, actBtn('group-menu', tr('more'), SVG.more)),
+      svgIcon(SVG.caret, 'caret'),
+    ),
+    el('div', { class: 'group-children-wrap', inert: g.collapsed }, el('div', { class: 'group-children' }, ...members.map(tabRow))),
   );
 }
 
@@ -785,7 +843,20 @@ function activeShown() {
 
 function renderWindow() {
   $('#tab-count').textContent = winTabs.length ? String(winTabs.length) : '';
-  patchChildren($('#tabs'), winTabs.map(tabRow));
+  const rows = [];
+  let i = 0;
+  while (i < winTabs.length) {
+    const t = winTabs[i++];
+    const group = winGroups.get(t.groupId);
+    if (!group) {
+      rows.push(tabRow(t));
+      continue;
+    }
+    const members = [t];
+    while (i < winTabs.length && winTabs[i].groupId === group.id) members.push(winTabs[i++]);
+    rows.push(groupWell(group, members));
+  }
+  patchChildren($('#tabs'), rows);
   // 当前标签换了（在 Chrome 标签栏里点的、快捷键切的）：把它那一行滚进视野。不滚的情况：
   // - 刚打开侧栏（先看到最上面的置顶和收藏）
   // - 人正在用侧栏（点了上面的收藏，列表不该从手底下跑掉）
@@ -922,16 +993,15 @@ function showMenu(x, y, entries, row) {
   m.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 4)) + 'px';
 }
 
-/** 文件夹颜色选择：Chrome 标签组的 9 色 + 「无颜色」 */
-function colorPicker(id) {
-  const cur = state.nodes[id]?.color || null;
+/** 文件夹和标签组共用 Chrome 的 9 色，文件夹还可以选「无颜色」 */
+function colorPicker({ current, label, setColor, allowNone }) {
   const pick = (color) => () => {
     hideMenu();
-    op('setColor', { id, color });
+    setColor(color);
   };
   return el(
     'div',
-    { class: 'menu-colors', role: 'group', 'aria-label': tr('folderColor') },
+    { class: 'menu-colors', role: 'group', 'aria-label': label },
     ...M.FOLDER_COLORS.map((c) =>
       el('button', {
         type: 'button',
@@ -939,11 +1009,11 @@ function colorPicker(id) {
         style: `--sw:var(--c-${c})`,
         title: tr('colors')[c],
         'aria-label': tr('colors')[c],
-        'aria-pressed': String(cur === c),
+        'aria-pressed': String(current === c),
         onclick: pick(c),
       }),
     ),
-    el('button', { type: 'button', class: 'swatch none', title: tr('noColor'), 'aria-label': tr('noColor'), 'aria-pressed': String(!cur), onclick: pick(null) }),
+    allowNone ? el('button', { type: 'button', class: 'swatch none', title: tr('noColor'), 'aria-label': tr('noColor'), 'aria-pressed': String(!current), onclick: pick(null) }) : null,
   );
 }
 
@@ -965,7 +1035,7 @@ function nodeMenu(id) {
       { label: tr('newFolder'), run: () => newFolder(parent, after()) },
       '-',
       { heading: tr('color') },
-      { colors: id },
+      { colors: { current: n.color, label: tr('folderColor'), setColor: (color) => op('setColor', { id, color }), allowNone: true } },
       '-',
       { label: tr('deleteFolder', count), danger: true, run: () => removeSaved(id) },
     ];
@@ -989,12 +1059,34 @@ function tabMenu(t) {
   const url = tabUrl(t);
   const items = [];
   if (!t.active) items.push({ label: tr('switchToTab'), run: () => activateTab(t) });
-  if (topSpot(t)) items.push({ label: tr('moveToTop'), run: () => moveToTop(t) });
+  if (topSpot(t)) items.push({ label: moveTopLabel(t), run: () => moveToTop(t) });
+  if (t.groupId !== NO_GROUP) items.push({ label: tr('leaveGroup'), run: () => leaveGroup(t) });
   if (/^(https?|file|ftp):/i.test(url)) {
     items.push({ label: tr('save'), run: () => pickSave(url, t.title, reshow) }, { label: tr('pin'), run: () => saveUrl(url, t.title, M.PINNED) });
   }
   items.push({ label: tr('copyLink'), run: () => copyText(url) }, '-', { label: tr('closeTab'), danger: true, run: () => chrome.tabs.remove(t.id) });
   return items;
+}
+
+async function applyToGroupTabs(groupId, apply) {
+  try {
+    const members = await chrome.tabs.query({ windowId: winId, groupId });
+    if (members.length) await apply(members.map((t) => t.id));
+  } catch (e) {
+    showOpError(e);
+  }
+}
+
+function groupMenu(g) {
+  return [
+    { label: tr('renameGroup'), run: () => startRename(g.id) },
+    { heading: tr('color') },
+    { colors: { current: g.color, label: tr('groupColor'), setColor: (color) => updateGroup(g.id, { color }) } },
+    { label: tr(g.collapsed ? 'expandGroup' : 'collapseGroup'), run: () => toggleGroup(g) },
+    '-',
+    { label: tr('ungroup'), run: () => applyToGroupTabs(g.id, (ids) => chrome.tabs.ungroup(ids)) },
+    { label: tr('closeGroupTabs'), danger: true, run: () => applyToGroupTabs(g.id, (ids) => chrome.tabs.remove(ids)) },
+  ];
 }
 
 function remoteMenu(r) {
@@ -1023,9 +1115,9 @@ function deviceMenu(dev) {
 
 /* ---------- 交互事件 ---------- */
 
-/** 点到的是哪一行：{ kind: 'node' | 'tab' | 'remote' | 'device', row, ... } */
+/** 点到的是哪一行：{ kind: 'node' | 'tab' | 'group' | 'remote' | 'device', row, ... } */
 function targetOf(e) {
-  const row = e.target.closest?.('[data-id], [data-tab], [data-remote], [data-device]');
+  const row = e.target.closest?.('[data-id], [data-tab], [data-group], [data-remote], [data-device]');
   if (!row) return {};
   if (row.dataset.id != null) {
     const node = state.nodes[row.dataset.id];
@@ -1034,6 +1126,10 @@ function targetOf(e) {
   if (row.dataset.tab != null) {
     const tab = tabs.find((t) => String(t.id) === row.dataset.tab);
     return tab ? { kind: 'tab', row, tab } : {};
+  }
+  if (row.dataset.group != null) {
+    const group = winGroups.get(Number(row.dataset.group));
+    return group ? { kind: 'group', row, group } : {};
   }
   if (row.dataset.remote != null) {
     const [id, i] = row.dataset.remote.split('|');
@@ -1070,6 +1166,7 @@ document.addEventListener('click', (e) => {
     showMenu(r.left, r.bottom + 2, items, t.row);
   };
   if (t.kind === 'device') return act === 'device-menu' ? menuAt(deviceMenu(t.dev)) : toggleDevice(t.dev.id);
+  if (t.kind === 'group') return act === 'group-menu' ? menuAt(groupMenu(t.group)) : toggleGroup(t.group);
   if (t.kind === 'tab') {
     const url = tabUrl(t.tab);
     if (act === 'top') return moveToTop(t.tab);
@@ -1101,6 +1198,7 @@ document.addEventListener('contextmenu', (e) => {
   const at = (items) => showMenu(e.clientX, e.clientY, items, t.row);
   if (t.kind === 'node') at(nodeMenu(t.node.id));
   else if (t.kind === 'tab') at(tabMenu(t.tab));
+  else if (t.kind === 'group') at(groupMenu(t.group));
   else if (t.kind === 'remote') at(remoteMenu(t.remote));
   else if (t.kind === 'device') at(deviceMenu(t.dev));
   else if (e.target.closest('#saved-section')) showMenu(e.clientX, e.clientY, [{ label: tr('newFolder'), run: () => newFolder() }]);
@@ -1173,7 +1271,7 @@ window.addEventListener('blur', hideMenu);
 
 /* ---------- 拖拽 ---------- */
 // 收藏 ↔ 收藏：移动书签；标签 / 其他电脑的网页 → 收藏、置顶：新建书签（标签照常开着）；
-// 这个窗口里上下拖：移动真实标签；收藏 / 其他电脑的网页 → 这个窗口：在那个位置打开。
+// 这个窗口里上下拖：移动真实标签，放到组内就加入组；收藏 / 其他电脑的网页 → 这个窗口：在那个位置打开。
 
 const dropLine = () => $('#drop-line');
 
@@ -1211,7 +1309,7 @@ function dragLink() {
 
 /**
  * 返回放下的位置或 null：
- *   { zone: 'window', index: Chrome 标签下标（null = 末尾）, el, cls, after? }
+ *   { zone: 'window', anchorId: 目标标签 id（没有 = 末尾）, groupId, el, cls, after? }
  *   { zone: 'saved', parent, index: 移动前目标列表里的下标, el, cls, after?, horizontal? }
  */
 function dropTarget(e) {
@@ -1225,14 +1323,30 @@ function dropTarget(e) {
   // 这个窗口
   if (under.closest('#window-section')) {
     if (!link) return null;
-    if (drag.kind === 'tab' && !tabs.find((t) => t.id === drag.tabId && t.windowId === winId)) return null;
-    const row = under.closest('#tabs .row.tab[data-tab]');
-    if (!row) return { zone: 'window', index: null, el: $('#tabs'), cls: 'drop-zone' };
-    const target = winTabs.find((t) => String(t.id) === row.dataset.tab);
-    if (!target || (drag.kind === 'tab' && target.id === drag.tabId)) return null;
+    const source = drag.kind === 'tab' ? winTabs.find((t) => t.id === drag.tabId) : null;
+    if (drag.kind === 'tab' && !source) return null;
+    const row = under.closest('#tabs .row.tab[data-tab], #tabs .row.group-head[data-group]');
+    if (!row) {
+      if (under.closest('.group-well')) return null;
+      return { zone: 'window', groupId: NO_GROUP, el: $('#tabs'), cls: 'drop-zone' };
+    }
     const r = row.getBoundingClientRect();
     const after = (e.clientY - r.top) / Math.max(r.height, 1) >= 0.5;
-    return { zone: 'window', index: target.index + (after ? 1 : 0), el: row, cls: after ? 'drop-after' : 'drop-before', after };
+    const spot = { zone: 'window', el: row, cls: after ? 'drop-after' : 'drop-before', after };
+    if (row.dataset.group != null) {
+      const groupId = Number(row.dataset.group);
+      if (source?.pinned && after) return null;
+      const first = winTabs.find((t) => t.groupId === groupId && (after || t.id !== source?.id));
+      const anchorId = first?.id ?? (source?.groupId === groupId ? source.id : null);
+      if (anchorId == null || (after && anchorId === source?.id)) return null;
+      // 上下沿的提示线都相对组头画，实际位置都在组的第一个成员前。
+      return { ...spot, anchorId, groupId: after ? groupId : NO_GROUP };
+    }
+    const target = winTabs.find((t) => String(t.id) === row.dataset.tab);
+    if (!target || target.id === source?.id) return null;
+    const group = winGroups.get(target.groupId);
+    if (group?.collapsed || (source?.pinned && target.groupId !== NO_GROUP)) return null;
+    return { ...spot, anchorId: target.id, groupId: target.groupId, afterAnchor: after };
   }
 
   if (drag.kind !== 'node' && !link) return null;
@@ -1283,13 +1397,53 @@ function markDrop(t) {
   if (t.cls === 'drop-before' || t.cls === 'drop-after') showInsertLine(t.el, !!t.after, !!t.horizontal);
 }
 
+function moveNextTo(tab, anchor, after) {
+  if (anchor?.id === tab.id) return tab;
+  const boundary = anchor ? anchor.index + Number(after) : -1;
+  // tabs.move 的下标是移动后的位置，先扣掉原来在前面的自己。
+  const index = boundary - Number(boundary >= 0 && tab.index < boundary);
+  return index === tab.index ? tab : chrome.tabs.move(tab.id, { index, windowId: tab.windowId });
+}
+
+async function dropInWindow(d, link, { anchorId, afterAnchor = false, groupId }) {
+  const read = () => chrome.tabs.query({ windowId: winId });
+  let current = await read();
+  let tab = current.find((t) => t.id === d.tabId);
+  let anchor = current.find((t) => t.id === anchorId);
+  if ((d.kind === 'tab' && !tab) || (anchorId != null && !anchor)) return;
+  if (groupId !== NO_GROUP && (tab?.pinned || anchor?.groupId !== groupId)) return;
+  if (tab) {
+    if (groupId === NO_GROUP && tab.groupId !== NO_GROUP) {
+      await chrome.tabs.ungroup(tab.id);
+      current = await read();
+      tab = current.find((t) => t.id === d.tabId);
+      anchor = current.find((t) => t.id === anchorId);
+      if (!tab || (anchorId != null && !anchor)) return;
+    }
+    tab = await moveNextTo(tab, anchor, afterAnchor);
+  } else {
+    const index = anchor ? anchor.index + Number(afterAnchor) : undefined;
+    tab = await chrome.tabs.create({ url: link.url, windowId: winId ?? undefined, index, active: true });
+  }
+  if (groupId === NO_GROUP) {
+    if (tab.groupId !== NO_GROUP) await chrome.tabs.ungroup(tab.id);
+    return;
+  }
+  await chrome.tabs.group({ tabIds: tab.id, groupId });
+  // 加组时 Chrome 可能再挪一次，目标行的位置也要重新读。
+  current = await read();
+  const grouped = current.find((t) => t.id === tab.id);
+  anchor = current.find((t) => t.id === anchorId);
+  if (grouped?.groupId === groupId && anchor?.groupId === groupId) await moveNextTo(grouped, anchor, afterAnchor);
+}
+
 document.addEventListener('dragstart', (e) => {
   if (e.target.closest?.('button, input, a, [data-act]')) {
     e.preventDefault(); // 操作按钮不启动拖拽
     return;
   }
   const t = targetOf(e);
-  if (!t.kind || t.kind === 'device' || renaming) return e.preventDefault();
+  if (!t.kind || t.kind === 'device' || t.kind === 'group' || renaming != null) return e.preventDefault();
   let text = '';
   if (t.kind === 'node') {
     drag = { kind: 'node', id: t.node.id };
@@ -1335,17 +1489,12 @@ document.addEventListener('drop', async (e) => {
     if (t.zone === 'saved') {
       if (d.kind === 'node') op('move', { id: d.id, parent: t.parent, index: t.index });
       else saveUrl(link.url, link.title, t.parent, t.index, true);
-    } else if (d.kind === 'tab') {
-      const cur = winTabs.find((x) => x.id === d.tabId);
-      let index = t.index ?? -1;
-      if (index >= 0 && cur && cur.index < index) index -= 1; // tabs.move 的 index 是移动后的位置
-      await chrome.tabs.move(d.tabId, { index, windowId: winId });
     } else {
-      await chrome.tabs.create({ url: link.url, windowId: winId ?? undefined, index: t.index ?? undefined, active: true });
+      await dropInWindow(d, link, t);
     }
   } catch (err) {
     console.warn('[side-pocket] 拖拽操作失败', err);
-    showStatus(tr('opFailed', err?.message || err), 'warn', 3000);
+    showOpError(err);
   }
 });
 
@@ -1360,6 +1509,10 @@ document.addEventListener('dragend', () => {
 
 for (const ev of ['onCreated', 'onRemoved', 'onUpdated', 'onActivated', 'onMoved', 'onAttached', 'onDetached', 'onReplaced']) {
   chrome.tabs[ev].addListener(() => refreshSoon('tabs'));
+}
+
+for (const ev of ['onCreated', 'onUpdated', 'onRemoved', 'onMoved']) {
+  chrome.tabGroups[ev].addListener(() => refreshSoon('tabs'));
 }
 
 // 书签变了（包括在 Chrome 书签管理器里改的、从别的电脑同步来的）

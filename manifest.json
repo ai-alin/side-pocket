@@ -11,6 +11,7 @@
     "bookmarks",
     "storage",
     "tabs",
+    "tabGroups",
     "favicon",
     "alarms",
     "fontSettings"

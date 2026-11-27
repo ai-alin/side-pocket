@@ -47,6 +47,7 @@ This switch only controls the list of open pages. It does not change Chrome's ow
 |---|---|
 | `sidePanel` | Showing Side Pocket in Chrome's side panel |
 | `tabs` | Reading tab titles and addresses to show, switch, close and reorder tabs, and to build the list described above |
+| `tabGroups` | Reading, renaming, recoloring, collapsing, expanding and ungrouping Chrome tab groups |
 | `bookmarks` | Storing pinned and saved sites as Chrome bookmarks |
 | `storage` | Saving settings and the synced data described above |
 | `favicon` | Showing site icons |
@@ -116,6 +117,7 @@ Side Pocket 没有自己的服务器。开发者收不到、看不到、也不�
 |---|---|
 | `sidePanel` | 在 Chrome 侧边栏里显示 |
 | `tabs` | 读取标签的标题和网址，用来显示、切换、关闭、排序标签，以及生成上面说的清单 |
+| `tabGroups` | 读取、重命名、改色、折叠、展开和解散 Chrome 标签组 |
 | `bookmarks` | 把置顶和收藏存成 Chrome 书签 |
 | `storage` | 保存设置，以及上面说的同步数据 |
 | `favicon` | 显示网站图标 |
