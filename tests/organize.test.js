@@ -52,6 +52,29 @@ test('结果去围栏、清理组名和成员，有效组才占用标签 id', ()
   }
 });
 
+test('增量整理把已有组的原名、颜色和成员发给模型', () => {
+  const existingGroups = [{ id: 8, title: '工作', color: 'cyan', tabIds: [1, 2], collapsed: true }];
+  const request = buildRequest({ tabs: [], existingGroups, lang: 'zh', model: 'test-model' });
+  assert.match(request.messages[0].content, /能补进已有组的标签尽量补进去.*不要改组名/);
+  assert.deepEqual(JSON.parse(request.messages[1].content).existingGroups, [{ id: 8, title: '工作', color: 'cyan', tabIds: [1, 2] }]);
+});
+
+test('增量整理同名组可补一个标签，不同名建新组，旧成员留在原组', () => {
+  const existingGroups = [{ id: 8, title: ' Work ', color: 'cyan', tabIds: [1, 2] }];
+  const raw = { groups: [
+    { title: 'Home', color: 'pink', tabIds: [1, 4, 5] },
+    { title: ' wOrK  ', color: 'pink', tabIds: [2, 3, 4, 99] },
+    { title: 'Single', color: 'grey', tabIds: [1, 6] },
+  ] };
+  assert.deepEqual(parseResult(JSON.stringify(raw), { validIds: [1, 2, 3, 4, 5, 6], existingGroups }), {
+    groups: [
+      { title: 'Home', color: 'pink', tabIds: [4, 5] },
+      { title: ' Work ', color: 'cyan', groupId: 8, tabIds: [3] },
+    ],
+    ungrouped: [6],
+  });
+});
+
 test('重复标签按完整网址查找，忽略片段，保留下标最小的标签', () => {
   const tabs = [
     { id: 3, index: 3, url: 'https://example.test/?q=1#same' },

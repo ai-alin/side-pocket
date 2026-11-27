@@ -4,7 +4,7 @@
 //   其他电脑     读 chrome.storage.sync 里别的电脑上传的清单（devices.js），只读
 // 置顶 / 收藏和标签的对应关系见 claims.js：只看这个窗口，每个最多认领一个标签，认领后跟着标签走。
 // 其他电脑的网页：网址在这个窗口里开着，就标「已开着」。
-// 整理标签时由侧栏申请接口权限，后台请求模型并改 Chrome 标签组。
+// 整理标签时由侧栏申请接口权限、传入本次会话的锁定组，后台请求模型并改 Chrome 标签组。
 
 import * as M from './model.js';
 import * as B from './bookmarks.js';
@@ -24,6 +24,7 @@ let v = M.view(state);
 let tabs = []; // 所有窗口的标签（不含侧栏自己）
 let winTabs = []; // 这个窗口的标签，按标签栏顺序
 let winGroups = new Map(); // 这个窗口的标签组，按组 id 查找
+let lockedGroupIds = new Set(); // 只给整理用，手动操作照常
 let winId = null; // 侧栏所在窗口
 let winUrls = new Set(); // 这个窗口开着的网址
 let claimsRaw = {}; // 这个窗口的认领记录 { 节点 id: 标签 id }
@@ -32,7 +33,8 @@ let devices = []; // 其他电脑
 let selfId = '';
 let devCollapsed = {};
 let renaming = null; // 正在重命名的收藏 id（字符串）或标签组 id（数字）
-let drag = null; // { kind: 'node', id } | { kind: 'tab', tabId } | { kind: 'remote', url, title }
+let renameNewGroup = null; // 等 Chrome 刷新出新建的组，再显示重命名输入框
+let drag = null; // { kind: 'node', id } | { kind: 'tab', tabId } | { kind: 'remote', url, title } | { kind: 'group', groupId }
 let inflight = 0; // 已在本地生效、后台还没确认的操作数
 let stale = false;
 let rendering = false;
@@ -58,6 +60,10 @@ const SVG = {
   save: '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4.5 2.5h7a1 1 0 0 1 1 1v10l-4.5-3-4.5 3v-10a1 1 0 0 1 1-1z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>',
   top: '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 2.8h9M8 13.4V6M4.8 9 8 5.8 11.2 9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   pin: '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M9.6 2.2 13.8 6.4l-1.5.4-2.6 2.6.2 2.8-1.2 1.2-2.4-2.4-3 3M5.1 7.1 4 8.3l1.2 1.2M5.1 7.1l2.6-2.6.4-1.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  groupDot: '<svg viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="currentColor"/></svg>',
+  lock: '<svg viewBox="0 0 12 12" fill="none" aria-hidden="true"><rect x="2.5" y="5" width="7" height="5.5" rx="1" stroke="currentColor" stroke-width="1.2"/><path d="M4 5V3.5a2 2 0 0 1 4 0V5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>',
+  collapseAll: '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 2.5h10M3 13.5h10M6 4.5l2 2 2-2M6 11.5l2-2 2 2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  expandAll: '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 2.5h10M3 13.5h10M6 6.5l2-2 2 2M6 9.5l2 2 2-2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 };
 
 function svgIcon(svg, className) {
@@ -215,12 +221,17 @@ async function loadTabs() {
   const [all, groups, s] = await Promise.all([
     chrome.tabs.query({}),
     winId == null ? [] : chrome.tabGroups.query({ windowId: winId }),
-    chrome.storage.session.get(key),
+    chrome.storage.session.get([key, O.LOCKED_GROUPS_KEY]),
   ]);
   tabs = all.filter((t) => !isSelf(t));
   winTabs = tabs.filter((t) => t.windowId === winId).sort((a, b) => a.index - b.index);
   winGroups = new Map(groups.map((g) => [g.id, g]));
+  lockedGroupIds = new Set(s[O.LOCKED_GROUPS_KEY]?.[winId]);
   if (typeof renaming === 'number' && !winGroups.has(renaming)) renaming = null;
+  if (winGroups.has(renameNewGroup)) {
+    renaming = renameNewGroup;
+    renameNewGroup = null;
+  }
   winUrls = new Set(winTabs.map((t) => M.normUrl(tabUrl(t))));
   claimsRaw = s[key] || {};
 }
@@ -758,6 +769,45 @@ function toggleGroup(g) {
   return updateGroup(g.id, { collapsed: !g.collapsed });
 }
 
+async function createGroup(tabIds, index) {
+  const id = await chrome.tabs.group({ tabIds, createProperties: { windowId: winId } });
+  renameNewGroup = id;
+  refreshSoon('tabs');
+  if (index == null) return;
+  const members = await chrome.tabs.query({ windowId: winId, groupId: id });
+  if (Math.min(...members.map((t) => t.index)) !== index) await chrome.tabGroups.move(id, { index });
+}
+
+async function setGroupLock(groupId, locked) {
+  const r = await chrome.runtime.sendMessage({ type: 'side-pocket:group-lock', windowId: winId, groupId, locked });
+  if (!r?.ok) throw new Error(r?.error || tr('noResponse'));
+  if (locked) lockedGroupIds.add(groupId);
+  else lockedGroupIds.delete(groupId);
+  render();
+}
+
+const foldAllButton = $('#fold-all');
+let foldAction;
+
+foldAllButton.addEventListener('click', async (e) => {
+  e.stopPropagation();
+  if (foldAllButton.disabled) return;
+  foldAllButton.disabled = true;
+  try {
+    const [groups, current] = await Promise.all([chrome.tabGroups.query({ windowId: winId }), chrome.tabs.query({ windowId: winId })]);
+    const collapsed = groups.some((g) => !g.collapsed);
+    // 没有组外标签时，给当前标签留一个展开的组。
+    const keepOpen = current.every((t) => t.groupId !== NO_GROUP) ? current.find((t) => t.active)?.groupId : undefined;
+    for (const g of groups) {
+      if (g.collapsed !== collapsed && !(collapsed && g.id === keepOpen)) await chrome.tabGroups.update(g.id, { collapsed });
+    }
+  } catch (e) {
+    showOpError(e);
+  } finally {
+    foldAllButton.disabled = false;
+  }
+});
+
 async function leaveGroup(t) {
   try {
     await chrome.tabs.ungroup(t.id);
@@ -799,15 +849,17 @@ function tabRow(t) {
 
 function groupWell(g, members) {
   const name = g.title || tr('untitledGroup');
+  const locked = lockedGroupIds.has(g.id);
   return el(
     'div',
     { class: 'group-well' + (g.collapsed ? ' collapsed' : ''), 'data-group-well': g.id, style: `--fc:var(--c-${g.color})` },
     el(
       'div',
       {
-        class: 'row group-head' + (g.collapsed ? ' is-collapsed' : '') + (g.title ? '' : ' untitled'),
+        class: 'row group-head' + (g.collapsed ? ' is-collapsed' : '') + (g.title ? '' : ' untitled') + (locked ? ' locked' : ''),
         'data-group': g.id,
-        title: tr('groupTip', name),
+        draggable: 'true',
+        title: tr('groupTip', name) + (locked ? tr('lockedSuffix') : ''),
         'aria-expanded': String(!g.collapsed),
       },
       el('span', { class: 'group-dot' }),
@@ -815,6 +867,7 @@ function groupWell(g, members) {
         render();
         updateGroup(g.id, { title });
       }),
+      locked ? svgIcon(SVG.lock, 'group-lock') : null,
       el('span', { class: 'cnt' }, el('span', { class: 'n' }, String(members.length))),
       el('span', { class: 'actions' }, actBtn('group-menu', tr('more'), SVG.more)),
       svgIcon(SVG.caret, 'caret'),
@@ -847,6 +900,14 @@ function activeShown() {
 
 function renderWindow() {
   $('#tab-count').textContent = winTabs.length ? String(winTabs.length) : '';
+  foldAllButton.hidden = !winGroups.size;
+  const action = [...winGroups.values()].some((g) => !g.collapsed) ? 'collapseAll' : 'expandAll';
+  if (foldAction !== action) {
+    foldAction = action;
+    foldAllButton.innerHTML = SVG[action];
+  }
+  foldAllButton.title = tr(action);
+  foldAllButton.setAttribute('aria-label', foldAllButton.title);
   const rows = [];
   let i = 0;
   while (i < winTabs.length) {
@@ -1065,6 +1126,12 @@ function tabMenu(t) {
   if (!t.active) items.push({ label: tr('switchToTab'), run: () => activateTab(t) });
   if (topSpot(t)) items.push({ label: moveTopLabel(t), run: () => moveToTop(t) });
   if (t.groupId !== NO_GROUP) items.push({ label: tr('leaveGroup'), run: () => leaveGroup(t) });
+  else items.push({ label: tr('addToNewGroup'), run: () => createGroup([t.id]).catch(showOpError) });
+  const groups = [...winGroups.values()].filter((g) => g.id !== t.groupId).map((g) => ({
+    pick: true, icon: SVG.groupDot, color: g.color, label: g.title || tr('untitledGroup'),
+    run: () => chrome.tabs.group({ tabIds: [t.id], groupId: g.id }).catch(showOpError),
+  }));
+  if (groups.length) items.push({ label: `${tr('addToGroup')} ›`, run: () => reshow([{ heading: tr('addToGroup') }, ...groups]) });
   if (/^(https?|file|ftp):/i.test(url)) {
     items.push({ label: tr('save'), run: () => pickSave(url, t.title, reshow) }, { label: tr('pin'), run: () => saveUrl(url, t.title, M.PINNED) });
   }
@@ -1082,11 +1149,13 @@ async function applyToGroupTabs(groupId, apply) {
 }
 
 function groupMenu(g) {
+  const locked = lockedGroupIds.has(g.id);
   return [
     { label: tr('renameGroup'), run: () => startRename(g.id) },
     { heading: tr('color') },
     { colors: { current: g.color, label: tr('groupColor'), setColor: (color) => updateGroup(g.id, { color }) } },
     { label: tr(g.collapsed ? 'expandGroup' : 'collapseGroup'), run: () => toggleGroup(g) },
+    { label: tr(locked ? 'unlockGroup' : 'lockGroup'), run: () => setGroupLock(g.id, !locked).catch(showOpError) },
     '-',
     { label: tr('ungroup'), run: () => applyToGroupTabs(g.id, (ids) => chrome.tabs.ungroup(ids)) },
     { label: tr('closeGroupTabs'), danger: true, run: () => applyToGroupTabs(g.id, (ids) => chrome.tabs.remove(ids)) },
@@ -1276,8 +1345,10 @@ window.addEventListener('blur', hideMenu);
 /* ---------- 拖拽 ---------- */
 // 收藏 ↔ 收藏：移动书签；标签 / 其他电脑的网页 → 收藏、置顶：新建书签（标签照常开着）；
 // 这个窗口里上下拖：移动真实标签，放到组内就加入组；收藏 / 其他电脑的网页 → 这个窗口：在那个位置打开。
+// 放到未分组标签的中段会建组。拖组头时整组移动，只能落在组外。
 
 const dropLine = () => $('#drop-line');
+const dropInMiddle = (ratio) => ratio > 0.28 && ratio < 0.72;
 
 function clearDropMarks() {
   document.querySelectorAll('.drop-before, .drop-after, .drop-into, .drop-zone').forEach((x) => x.classList.remove('drop-before', 'drop-after', 'drop-into', 'drop-zone'));
@@ -1307,7 +1378,7 @@ function dragLink() {
     const t = tabs.find((x) => x.id === drag.tabId);
     return t ? { url: tabUrl(t), title: t.title } : null;
   }
-  const n = state.nodes[drag.id];
+  const n = drag.kind === 'node' ? state.nodes[drag.id] : null;
   return n?.type === 'link' ? { url: n.url, title: n.title } : null;
 }
 
@@ -1326,19 +1397,26 @@ function dropTarget(e) {
 
   // 这个窗口
   if (under.closest('#window-section')) {
-    if (!link) return null;
+    const movingGroup = drag.kind === 'group';
+    if (!link && !movingGroup) return null;
     const source = drag.kind === 'tab' ? winTabs.find((t) => t.id === drag.tabId) : null;
     if (drag.kind === 'tab' && !source) return null;
     const row = under.closest('#tabs .row.tab[data-tab], #tabs .row.group-head[data-group]');
     if (!row) {
       if (under.closest('.group-well')) return null;
+      if (movingGroup && (!under.closest('.sec-inner') || e.clientY < $('#tabs').lastElementChild?.getBoundingClientRect().bottom)) return null;
       return { zone: 'window', groupId: NO_GROUP, el: $('#tabs'), cls: 'drop-zone' };
     }
     const r = row.getBoundingClientRect();
-    const after = (e.clientY - r.top) / Math.max(r.height, 1) >= 0.5;
+    const ratio = (e.clientY - r.top) / Math.max(r.height, 1);
+    const after = ratio >= 0.5;
     const spot = { zone: 'window', el: row, cls: after ? 'drop-after' : 'drop-before', after };
     if (row.dataset.group != null) {
       const groupId = Number(row.dataset.group);
+      if (movingGroup) {
+        if (groupId === drag.groupId || dropInMiddle(ratio)) return null;
+        return { ...spot, anchorGroupId: groupId, afterAnchor: after };
+      }
       if (source?.pinned && after) return null;
       const first = winTabs.find((t) => t.groupId === groupId && (after || t.id !== source?.id));
       const anchorId = first?.id ?? (source?.groupId === groupId ? source.id : null);
@@ -1348,8 +1426,16 @@ function dropTarget(e) {
     }
     const target = winTabs.find((t) => String(t.id) === row.dataset.tab);
     if (!target || target.id === source?.id) return null;
+    if (movingGroup) {
+      if (target.groupId !== NO_GROUP || dropInMiddle(ratio)) return null;
+      if (target.pinned && (!after || winTabs.some((t) => t.pinned && t.index > target.index))) return null;
+      return { ...spot, anchorId: target.id, afterAnchor: after };
+    }
     const group = winGroups.get(target.groupId);
     if (group?.collapsed || (source?.pinned && target.groupId !== NO_GROUP)) return null;
+    if (target.groupId === NO_GROUP && !target.pinned && !source?.pinned && dropInMiddle(ratio)) {
+      return { ...spot, anchorId: target.id, intoNewGroup: true, cls: 'drop-into' };
+    }
     return { ...spot, anchorId: target.id, groupId: target.groupId, afterAnchor: after };
   }
 
@@ -1380,7 +1466,7 @@ function dropTarget(e) {
     }
     const ratio = (e.clientY - r.top) / Math.max(r.height, 1);
     // 文件夹中段：放进去；上下沿：同级重排
-    if (n.type === 'folder' && ratio > 0.28 && ratio < 0.72) {
+    if (n.type === 'folder' && dropInMiddle(ratio)) {
       return valid(id) ? { zone: 'saved', parent: id, index: null, el: row, cls: 'drop-into' } : null;
     }
     const after = ratio >= 0.5;
@@ -1409,12 +1495,34 @@ function moveNextTo(tab, anchor, after) {
   return index === tab.index ? tab : chrome.tabs.move(tab.id, { index, windowId: tab.windowId });
 }
 
-async function dropInWindow(d, link, { anchorId, afterAnchor = false, groupId }) {
-  const read = () => chrome.tabs.query({ windowId: winId });
+async function dropInWindow(d, link, { anchorId, anchorGroupId, afterAnchor = false, groupId, intoNewGroup }) {
+  const read = async () => (await chrome.tabs.query({ windowId: winId })).sort((a, b) => a.index - b.index);
   let current = await read();
   let tab = current.find((t) => t.id === d.tabId);
   let anchor = current.find((t) => t.id === anchorId);
   if ((d.kind === 'tab' && !tab) || (anchorId != null && !anchor)) return;
+  if (d.kind === 'group') {
+    if (anchorGroupId != null) {
+      const matches = (t) => t.groupId === anchorGroupId;
+      anchor = afterAnchor ? current.findLast(matches) : current.find(matches);
+      if (!anchor) return;
+    } else if (anchor && anchor.groupId !== NO_GROUP) return;
+    const members = current.filter((t) => t.groupId === d.groupId);
+    if (!members.length) return;
+    const boundary = anchor ? anchor.index + Number(afterAnchor) : -1;
+    if (boundary >= 0 && current.some((t) => t.pinned && t.index >= boundary)) return;
+    // 组向后移时，原来占的位置会腾出来，目标下标要扣掉整组的长度。
+    const index = boundary - (members[0].index < boundary ? members.length : 0);
+    if (index !== members[0].index) await chrome.tabGroups.move(d.groupId, { index });
+    return;
+  }
+  if (intoNewGroup) {
+    if (anchor.pinned || anchor.groupId !== NO_GROUP || tab?.pinned) return;
+    const index = anchor.index - Number(!!tab && tab.index < anchor.index);
+    if (!tab) tab = await chrome.tabs.create({ url: link.url, windowId: winId, active: false });
+    await createGroup([tab.id, anchor.id], index);
+    return;
+  }
   if (groupId !== NO_GROUP && (tab?.pinned || anchor?.groupId !== groupId)) return;
   if (tab) {
     if (groupId === NO_GROUP && tab.groupId !== NO_GROUP) {
@@ -1447,7 +1555,7 @@ document.addEventListener('dragstart', (e) => {
     return;
   }
   const t = targetOf(e);
-  if (!t.kind || t.kind === 'device' || t.kind === 'group' || renaming != null) return e.preventDefault();
+  if (!t.kind || t.kind === 'device' || renaming != null) return e.preventDefault();
   let text = '';
   if (t.kind === 'node') {
     drag = { kind: 'node', id: t.node.id };
@@ -1455,6 +1563,9 @@ document.addEventListener('dragstart', (e) => {
   } else if (t.kind === 'tab') {
     drag = { kind: 'tab', tabId: t.tab.id };
     text = tabUrl(t.tab);
+  } else if (t.kind === 'group') {
+    drag = { kind: 'group', groupId: t.group.id };
+    text = t.group.title;
   } else {
     drag = { kind: 'remote', url: t.remote.url, title: t.remote.title };
     text = t.remote.url;
@@ -1464,6 +1575,7 @@ document.addEventListener('dragstart', (e) => {
   const row = t.row;
   const ghost = row.cloneNode(true);
   Object.assign(ghost.style, { width: row.offsetWidth + 'px', position: 'absolute', top: '-9999px', opacity: '0.9' });
+  if (t.kind === 'group') ghost.style.setProperty('--fc', `var(--c-${t.group.color})`);
   document.body.appendChild(ghost);
   e.dataTransfer.setDragImage(ghost, 16, 16);
   setTimeout(() => ghost.remove(), 0);
@@ -1476,7 +1588,7 @@ document.addEventListener('dragover', (e) => {
   const t = dropTarget(e);
   if (!t) return clearDropMarks();
   e.preventDefault();
-  e.dataTransfer.dropEffect = drag.kind === 'node' && t.zone === 'saved' ? 'move' : 'copy';
+  e.dataTransfer.dropEffect = drag.kind === 'group' || (drag.kind === 'node' && t.zone === 'saved') ? 'move' : 'copy';
   markDrop(t);
 });
 
@@ -1536,7 +1648,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 
 chrome.storage.session.onChanged.addListener((changes) => {
-  if (winId != null && changes[C.keyOf(winId)]) refreshSoon('tabs', 30);
+  if (winId != null && (changes[C.keyOf(winId)] || changes[O.LOCKED_GROUPS_KEY])) refreshSoon('tabs', 30);
   if (changes[D.VIEW_KEY]) showSync(changes[D.VIEW_KEY].newValue?.status);
 });
 
@@ -1723,7 +1835,15 @@ async function undoOrganize() {
   }
 }
 
-async function organizeTabs(closeIds = []) {
+const pickOrganizeTabs = (tabs, locked) => O.pickTabs(tabs).filter((t) => !locked.has(t.groupId));
+
+// 保留已有组时，重复标签里也只关组外的。
+function organizeDuplicates(tabs, mode) {
+  const duplicates = O.findDuplicates(tabs);
+  return mode === 'merge' ? duplicates.filter((id) => tabs.find((t) => t.id === id).groupId === NO_GROUP) : duplicates;
+}
+
+async function organizeTabs(mode = 'merge', closeIds = []) {
   if (organizing) return;
   organizing = true;
   organizeButton.disabled = true;
@@ -1734,10 +1854,11 @@ async function organizeTabs(closeIds = []) {
     if (!(await requestAiPermission(base))) return;
     await saving;
 
-    let tabs = O.pickTabs((await chrome.tabs.query({ windowId: winId })).filter((t) => !isSelf(t)));
+    const locked = new Set(lockedGroupIds);
+    let tabs = pickOrganizeTabs((await chrome.tabs.query({ windowId: winId })).filter((t) => !isSelf(t)), locked);
     if (closeIds.length) {
       // 提示出现以后可能有标签关掉或跳转了，只关仍然重复的那几项。
-      const confirmed = O.findDuplicates(tabs).filter((id) => closeIds.includes(id));
+      const confirmed = organizeDuplicates(tabs, mode).filter((id) => closeIds.includes(id));
       if (confirmed.length) await chrome.tabs.remove(confirmed);
       tabs = tabs.filter((t) => !confirmed.includes(t.id));
     }
@@ -1748,8 +1869,8 @@ async function organizeTabs(closeIds = []) {
     list.classList.add('busy');
     list.inert = true;
     showStatus(tr('aiWorking', tabs.length));
-    const result = await aiOp('aiOrganize', { base, windowId: winId, tabs, folders, lang: getLang() });
-    showStatus(tr('aiDone', result.groups, result.fromFolders, result.ungrouped), 'info', 10000, { label: tr('undo'), run: undoOrganize });
+    const result = await aiOp('aiOrganize', { base, windowId: winId, tabs, folders, lang: getLang(), mode, lockedGroupIds: [...locked] });
+    showStatus(tr('aiDone', result.groups, result.fromFolders, result.ungrouped, result.added), 'info', 10000, { label: tr('undo'), run: undoOrganize });
   } catch (e) {
     showStatus(tr('aiFailed', e.message), 'warn', 8000);
   } finally {
@@ -1760,6 +1881,22 @@ async function organizeTabs(closeIds = []) {
     list.inert = false;
     refreshSoon('tabs');
   }
+}
+
+function startOrganize(mode) {
+  setSettingsOpen(false);
+  hideMenu();
+  if (!aiConfig.key) return showStatus(tr('aiMissingKey'), 'warn', 8000, {
+    label: tr('aiGoSettings'), run: () => { setSettingsOpen(true); aiKeyInput.focus(); },
+  });
+  const tabs = pickOrganizeTabs(winTabs, lockedGroupIds);
+  if (tabs.length < 3) return showStatus(tr('aiTooFew'), 'info', 3500);
+  const duplicates = organizeDuplicates(tabs, mode);
+  if (duplicates.length) return showStatus(tr('aiDuplicates', duplicates.length), 'info', 20000, [
+    { label: tr('aiCloseDuplicates'), run: () => organizeTabs(mode, duplicates) },
+    { label: tr('aiKeepDuplicates'), run: () => organizeTabs(mode) },
+  ]);
+  organizeTabs(mode);
 }
 
 function setupAiUi() {
@@ -1814,19 +1951,17 @@ function setupAiUi() {
 
   organizeButton.addEventListener('click', (e) => {
     e.stopPropagation();
+    startOrganize('merge');
+  });
+  organizeButton.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (organizing) return;
     setSettingsOpen(false);
-    hideMenu();
-    if (!aiConfig.key) return showStatus(tr('aiMissingKey'), 'warn', 8000, {
-      label: tr('aiGoSettings'), run: () => { setSettingsOpen(true); aiKeyInput.focus(); },
-    });
-    const tabs = O.pickTabs(winTabs);
-    if (tabs.length < 3) return showStatus(tr('aiTooFew'), 'info', 3500);
-    const duplicates = O.findDuplicates(tabs);
-    if (duplicates.length) return showStatus(tr('aiDuplicates', duplicates.length), 'info', 20000, [
-      { label: tr('aiCloseDuplicates'), run: () => organizeTabs(duplicates) },
-      { label: tr('aiKeepDuplicates'), run: () => organizeTabs() },
+    showMenu(e.clientX, e.clientY, [
+      { label: tr('organizeMerge'), run: () => startOrganize('merge') },
+      { label: tr('organizeRebuild'), run: () => startOrganize('rebuild') },
     ]);
-    organizeTabs();
   });
 }
 

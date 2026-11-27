@@ -201,6 +201,7 @@ img { -webkit-user-drag: none; pointer-events: none; }
 /* 标题行最右边的图标按钮：和下面行右端的箭头对齐 */
 .sec-act.sec-icon { display: grid; place-items: center; width: 24px; height: 24px; margin: -4px -6px -4px auto; padding: 0; border-radius: 6px; }
 .sec-act.sec-icon svg { width: 16px; height: 16px; }
+#fold-all:not([hidden]) + #organize { margin-left: 0; }
 #organize.busy svg { animation: spin 900ms linear infinite; }
 #tabs.busy { opacity: .45; pointer-events: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -427,6 +428,10 @@ img { -webkit-user-drag: none; pointer-events: none; }
 /* ---------- 标签组 ---------- */
 .row.group-head .group-dot { width: 10px; height: 10px; flex: none; margin: 0 3px; border-radius: 50%; background: var(--fc); }
 .row.group-head .title { font-weight: var(--fw-strong); }
+.row.group-head.locked .title { flex: 0 1 auto; }
+.row.group-head.locked .cnt { margin-left: auto; }
+.group-lock { width: 12px; height: 12px; flex: none; margin-left: -5px; color: var(--muted); }
+.group-lock svg { width: 100%; height: 100%; }
 .row.group-head:hover .cnt, .row.group-head.menu-open .cnt { visibility: hidden; }
 .row.group-head:not(.is-collapsed) .caret { transform: rotate(90deg); }
 .row.group-head.untitled .title { color: var(--muted); font-weight: var(--fw); }
@@ -460,6 +465,7 @@ img { -webkit-user-drag: none; pointer-events: none; }
 .drop-before { box-shadow: inset 0 2px 0 0 var(--accent); }
 .drop-after { box-shadow: inset 0 -2px 0 0 var(--accent); }
 .drop-into, .drop-zone { background: var(--accent-soft) !important; }
+#tabs .row.tab.drop-into { box-shadow: inset 0 0 0 1.5px var(--accent); }
 .drop-zone { outline: 1.5px dashed var(--accent); outline-offset: -2px; border-radius: var(--r); }
 .dragging { opacity: 0.35; }
 .row[draggable="true"]:active { cursor: grabbing; }

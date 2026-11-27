@@ -5,9 +5,9 @@
 //    让别的电脑看到「最后更新」时间。关窗口、退出浏览器时不上传，清单保留最后的样子。
 //    设置里可以关掉上传：关掉后把本机清单从同步存储里删掉，别的电脑的清单照常能看。
 // 3. 升级清理：0.9.x 及以前的「今日」数据全部删掉，旧数据里的置顶 / 收藏搬进书签（legacy.js）。
-// 4. 整理标签：按用户设置请求模型，分组和撤销都写回 Chrome 标签栏。
+// 4. 整理标签：按用户设置请求模型，分组和撤销都写回 Chrome 标签栏。锁定状态只记在本次会话里。
 // 本机标签平时由侧栏直接读 chrome.tabs。
-// 所有读写走一个串行队列，避免交错。
+// 写标签组和撤销走串行队列。等模型时，队列可以继续处理其他操作。
 
 import * as M from './model.js';
 import * as B from './bookmarks.js';
@@ -399,7 +399,27 @@ function claimOp(a) {
   });
 }
 
-chrome.windows.onRemoved.addListener((winId) => chrome.storage.session.remove(C.keyOf(winId)).catch(() => {}));
+chrome.windows.onRemoved.addListener((winId) => {
+  chrome.storage.session.remove(C.keyOf(winId)).catch(() => {});
+  run(() => writeGroupLock(winId));
+});
+
+chrome.tabGroups.onRemoved.addListener(({ id, windowId }) => run(() => writeGroupLock(windowId, id, false)));
+
+/** 锁定、解锁和清理都排队写，两个窗口同时操作时不会覆盖对方。 */
+async function writeGroupLock(windowId, groupId, locked) {
+  if (locked && (await chrome.tabGroups.get(groupId)).windowId !== windowId) throw new Error(tr('errInvalid'));
+  const key = O.LOCKED_GROUPS_KEY;
+  const all = (await chrome.storage.session.get(key))[key] || {};
+  const ids = new Set(all[windowId]);
+  if (groupId == null) ids.clear();
+  else if (locked) ids.add(groupId);
+  else ids.delete(groupId);
+  if (ids.size === (all[windowId]?.length || 0)) return;
+  if (ids.size) all[windowId] = [...ids];
+  else delete all[windowId];
+  await chrome.storage.session.set({ [key]: all });
+}
 
 /* ---------- 升级清理 ---------- */
 
@@ -509,8 +529,8 @@ async function aiTest({ base }) {
 const windowTabs = async (windowId) => (await chrome.tabs.query({ windowId })).sort((a, b) => a.index - b.index);
 const groupProps = ({ title, color, collapsed }) => ({ title: title || '', color, collapsed });
 
-// 按原顺序从左往右放回去。不能挪的标签或组当作锚点，把挡在前面的标签挪到后面。
-async function restoreOrder(items, start, move) {
+// 按目标顺序从左往右放。不能挪的标签或组当作锚点，把挡在前面的标签挪到后面。
+async function moveIntoOrder(items, start, move) {
   const fixed = items.filter((item) => item.fixed);
   const wanted = [...items].sort((a, b) => a.rank - b.rank).map((item) => item.fixed ? fixed.shift() : item);
   let index = start;
@@ -529,20 +549,42 @@ async function restoreOrder(items, start, move) {
   }
 }
 
-async function restoreOrganize({ windowId, tabs, groups, order }) {
+function tabBlocks(tabs) {
+  const blocks = [];
+  for (const t of tabs) {
+    if (t.groupId !== NO_GROUP && blocks.at(-1)?.[0].groupId === t.groupId) blocks.at(-1).push(t);
+    else blocks.push([t]);
+  }
+  return blocks;
+}
+
+const moveBlock = ({ tab }, index) => tab.groupId === NO_GROUP
+  ? chrome.tabs.move(tab.id, { index }) : chrome.tabGroups.move(tab.groupId, { index });
+
+async function restoreOrganize({ windowId, tabs, groups, order, lockedGroupIds = [], collapsedMergeGroupId }) {
   const current = await windowTabs(windowId);
   const byId = new Map(current.map((t) => [t.id, t]));
-  const returning = tabs.filter((t) => byId.has(t.id) && !byId.get(t.id).pinned);
+  const locked = new Set(lockedGroupIds);
+  const returning = tabs.filter((t) => {
+    const now = byId.get(t.id);
+    return now && !now.pinned && !locked.has(now.groupId);
+  });
   const ids = new Set(returning.map((t) => t.id));
-  const grouped = returning.filter((t) => byId.get(t.id).groupId !== NO_GROUP).map((t) => t.id);
+  const changed = returning.filter((t) => byId.get(t.id).groupId !== t.groupId);
+  const grouped = changed.filter((t) => byId.get(t.id).groupId !== NO_GROUP).map((t) => t.id);
   if (grouped.length) await chrome.tabs.ungroup(grouped);
 
   // 原组里还有没参与整理的标签时，接回这个组，保留它的 id 和成员。
-  const remainingGroups = new Set((await chrome.tabGroups.query({ windowId })).map((g) => g.id));
+  const remainingGroups = new Map((await chrome.tabGroups.query({ windowId })).map((g) => [g.id, g]));
   const restored = new Set();
   for (const g of groups) {
-    const tabIds = returning.filter((t) => t.groupId === g.id).map((t) => t.id);
-    if (!tabIds.length) continue;
+    const tabIds = changed.filter((t) => t.groupId === g.id).map((t) => t.id);
+    if (!tabIds.length) {
+      if (g.id === collapsedMergeGroupId && remainingGroups.get(g.id)?.collapsed === false) {
+        await chrome.tabGroups.update(g.id, { collapsed: true });
+      }
+      continue;
+    }
     const id = await chrome.tabs.group(remainingGroups.has(g.id) ? { tabIds, groupId: g.id } : { tabIds, createProperties: { windowId } });
     await chrome.tabGroups.update(id, groupProps(g));
     restored.add(id);
@@ -550,75 +592,103 @@ async function restoreOrganize({ windowId, tabs, groups, order }) {
 
   const ranks = new Map(order.map((id, index) => [id, index]));
   const rank = (t) => t.pinned ? -1 : ranks.get(t.id) ?? order.length + t.index;
-  const blocks = [];
-  for (const t of await windowTabs(windowId)) {
-    if (t.groupId !== NO_GROUP && blocks.at(-1)?.[0].groupId === t.groupId) blocks.at(-1).push(t);
-    else blocks.push([t]);
-  }
+  const blocks = tabBlocks(await windowTabs(windowId));
   for (const members of blocks) {
     if (!restored.has(members[0].groupId) || members.length < 2) continue;
     const start = members[0].index;
     const items = members.map((t) => ({ id: t.id, fixed: !ids.has(t.id), rank: rank(t), size: 1 }));
-    await restoreOrder(items, start, ({ id }, index) => chrome.tabs.move(id, { index: index < 0 ? start + members.length - 1 : index }));
+    await moveIntoOrder(items, start, ({ id }, index) => chrome.tabs.move(id, { index: index < 0 ? start + members.length - 1 : index }));
   }
   const items = blocks.map((members) => ({
     tab: members[0],
-    fixed: members.some((t) => !ids.has(t.id)),
+    fixed: members[0].pinned || locked.has(members[0].groupId),
     rank: Math.min(...members.map(rank)),
     size: members.length,
   }));
-  await restoreOrder(items, 0, ({ tab }, index) => tab.groupId === NO_GROUP
-    ? chrome.tabs.move(tab.id, { index }) : chrome.tabGroups.move(tab.groupId, { index }));
+  await moveIntoOrder(items, 0, moveBlock);
 }
 
-async function aiOrganize({ base, windowId, tabs, folders, lang }) {
+async function aiOrganize({ base, windowId, tabs, folders, lang, mode = 'merge', lockedGroupIds = [] }) {
   const config = await aiConfig(base);
+  const locked = new Set(lockedGroupIds);
   const requested = new Set(O.pickTabs(tabs).map((t) => t.id));
-  const eligible = (current) => O.pickTabs(current).filter((t) => requested.has(t.id) && !isSelf(t));
-  const participating = eligible(await windowTabs(windowId));
+  const eligible = (current) => O.pickTabs(current).filter((t) => requested.has(t.id) && !isSelf(t) && !locked.has(t.groupId));
+  const initial = await windowTabs(windowId);
+  const participating = eligible(initial);
   if (participating.length < 3) throw new Error(tr('aiTooFew'));
-  const answer = await chat(config, O.buildRequest({ tabs: participating, folders, lang, model: config.model }));
-
-  // 等模型时用户可能关掉、固定或把标签拖走了。写回 Chrome 前以当前窗口为准。
-  const current = await windowTabs(windowId);
-  const urls = new Map(participating.map((t) => [t.id, t.url]));
-  const before = eligible(current).filter((t) => urls.get(t.id) === t.url);
-  let result;
-  try {
-    result = O.parseResult(answer, { validIds: before.map((t) => t.id), folders });
-  } catch {
-    throw new Error(tr('aiBadResult'));
+  const existingGroups = [];
+  if (mode === 'merge') {
+    const groups = new Map((await chrome.tabGroups.query({ windowId })).map((g) => [g.id, g]));
+    for (const members of tabBlocks(initial)) {
+      const g = groups.get(members[0].groupId);
+      if (g && !locked.has(g.id)) existingGroups.push({ id: g.id, title: g.title || '', color: g.color, tabIds: members.map((t) => t.id) });
+    }
   }
-  return run(() => applyOrganize({ windowId, current, before, result, folders }));
+  const answer = await chat(config, O.buildRequest({ tabs: participating, folders, existingGroups, lang, model: config.model }));
+  const urls = new Map(participating.map((t) => [t.id, t.url]));
+  return run(async () => {
+    // 等模型时标签可能关掉、固定、换组或换网址，写入前重新确认。
+    const current = await windowTabs(windowId);
+    const before = eligible(current).filter((t) => urls.get(t.id) === t.url && (mode !== 'merge' || t.groupId === NO_GROUP));
+    let result;
+    try {
+      result = O.parseResult(answer, { validIds: before.map((t) => t.id), folders, existingGroups });
+    } catch {
+      throw new Error(tr('aiBadResult'));
+    }
+    return applyOrganize({ windowId, current, before, result, folders, mode, locked });
+  });
 }
 
 /** 把模型结果写进 Chrome 标签组（走串行队列，和撤销不交错）；写之前存快照 */
-async function applyOrganize({ windowId, current, before, result, folders }) {
+async function applyOrganize({ windowId, current, before, result, folders, mode, locked }) {
   const previousGroups = await chrome.tabGroups.query({ windowId });
+  const previousIds = new Set(previousGroups.map((g) => g.id));
+  const assignments = result.groups.filter((g) => g.groupId == null || previousIds.has(g.groupId));
+  const assignedTabs = new Set(assignments.flatMap((g) => g.tabIds));
+  const grouped = mode === 'merge' ? [] : before.filter((t) => t.groupId !== NO_GROUP).map((t) => t.id);
+  const modified = new Set([...grouped, ...assignedTabs]);
+  const activeId = current.find((t) => t.active)?.id;
+  const activeMergeGroup = assignments.find((g) => g.groupId != null && g.tabIds.includes(activeId))?.groupId;
   const snapshot = {
     windowId,
     at: Date.now(),
-    tabs: before.map(({ id, index, groupId }) => ({ id, index, groupId })),
+    tabs: before.filter((t) => modified.has(t.id)).map(({ id, index, groupId }) => ({ id, index, groupId })),
     groups: previousGroups.map((g) => ({ id: g.id, ...groupProps(g) })),
-    order: current.map((t) => t.id), // 撤销时用没参与的标签作锚点，只记 id。
+    order: current.map((t) => t.id),
+    lockedGroupIds: [...locked],
+    // Chrome 把当前标签补进折叠的组时会展开它，撤销时再折回去。
+    collapsedMergeGroupId: previousGroups.find((g) => g.collapsed && g.id === activeMergeGroup)?.id ?? null,
   };
   await chrome.storage.session.set({ [ORGANIZE_UNDO]: snapshot });
   try {
-    const grouped = before.filter((t) => t.groupId !== NO_GROUP).map((t) => t.id);
     if (grouped.length) await chrome.tabs.ungroup(grouped);
-    for (const { title, color, tabIds } of result.groups) {
-      const id = await chrome.tabs.group({ tabIds, createProperties: { windowId } });
-      await chrome.tabGroups.update(id, { title, color });
+    const organized = new Map();
+    for (const { title, color, tabIds, groupId } of assignments) {
+      const id = await chrome.tabs.group(groupId == null ? { tabIds, createProperties: { windowId } } : { tabIds, groupId });
+      if (groupId == null) await chrome.tabGroups.update(id, { title, color });
+      if (!organized.has(id)) organized.set(id, organized.size);
     }
+    // 固定标签在前，接着是模型排好的组、其余旧组、散落的标签。同类保持原顺序。
+    const items = tabBlocks(await windowTabs(windowId)).map((members, index, blocks) => {
+      const tab = members[0];
+      const oldGroupRank = organized.size + index;
+      const looseRank = oldGroupRank + blocks.length;
+      const rank = tab.pinned ? -1 : organized.get(tab.groupId) ?? (tab.groupId === NO_GROUP ? looseRank : oldGroupRank);
+      return { tab, rank, size: members.length, fixed: tab.pinned || locked.has(tab.groupId) };
+    });
+    await moveIntoOrder(items, 0, moveBlock);
   } catch (e) {
     // 恢复本身失败时留下快照，原始错误仍然要返回侧栏。
     await restoreOrganize(snapshot).then(() => chrome.storage.session.remove(ORGANIZE_UNDO)).catch(() => {});
     throw e;
   }
+  const created = assignments.filter((g) => g.groupId == null);
   return {
-    groups: result.groups.length,
-    fromFolders: result.groups.filter((g) => O.matchingFolder(g.title, folders)).length,
-    ungrouped: result.ungrouped.length,
+    groups: created.length,
+    fromFolders: created.filter((g) => O.matchingFolder(g.title, folders)).length,
+    ungrouped: result.ungrouped.length + result.groups.filter((g) => !assignments.includes(g)).reduce((n, g) => n + g.tabIds.length, 0),
+    added: assignments.filter((g) => g.groupId != null).reduce((n, g) => n + g.tabIds.length, 0),
   };
 }
 
@@ -662,6 +732,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg.type === 'side-pocket:upload') return reply(run(() => upload({ force: true })));
   if (msg.type === 'side-pocket:claim') return reply(claimOp(msg));
+  if (msg.type === 'side-pocket:group-lock') return reply(run(() => writeGroupLock(msg.windowId, msg.groupId, msg.locked)));
   if (msg.type === 'side-pocket:info') return reply(run(async () => ({ deviceId, name: await getName(), share: await shareOn() })));
   return false;
 });
