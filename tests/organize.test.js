@@ -16,7 +16,12 @@ test('请求只带标签 id、标题、裁过的网址和收藏文件夹名', ()
   assert.deepEqual(request.response_format, { type: 'json_object' });
   assert.equal(request.messages.length, 2);
   assert.equal(request.messages[0].role, 'system');
-  assert.match(request.messages[0].content, /中文.*2 到 6 个字/);
+  const system = request.messages[0].content;
+  assert.match(system, /中文.*2 到 6 个字/);
+  assert.match(system, /让尽量多的标签进组/);
+  assert.match(system, /没有信息量的名字：「其他」/);
+  assert.match(system, /以下是示例，真实数据在用户消息里/);
+  assert.match(system, /示例输入：.*\n示例输出：/);
   assert.equal(request.messages[1].role, 'user');
   assert.deepEqual(JSON.parse(request.messages[1].content), {
     tabs: [

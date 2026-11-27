@@ -600,10 +600,26 @@ await panel.evaluate(() => (document.querySelector('#status').hidden = true));
 
 console.log('一键整理标签页');
 {
+  const aiFold = panel.locator('#ai-fold');
+  const aiKey = panel.locator('#ai-key');
+  const savedFold = () => panel.evaluate(async () => (await chrome.storage.local.get('ui.aiFold'))['ui.aiFold']);
+  await panel.locator('#open-settings').click();
+  check('AI 配置默认展开，魔棒仍叫「整理标签页」', await aiKey.isVisible() && await aiFold.getAttribute('aria-expanded') === 'true' && await panel.locator('#organize').getAttribute('title') === '整理标签页');
+  await aiFold.click();
+  check('点 AI 配置标题：只折叠这一节，设置仍打开，状态保存到本机', !!(await until(async () => await aiKey.isHidden() && await savedFold() === true, 3000)) && await aiFold.getAttribute('aria-expanded') === 'false' && await panel.locator('#device-name').isVisible());
+  await aiFold.click();
+  check('再点 AI 配置标题：重新展开', await aiKey.isVisible() && await aiFold.getAttribute('aria-expanded') === 'true');
+  await aiFold.click();
+  await until(() => savedFold(), 3000);
+  await panel.reload();
+  await panel.locator('html:not(.booting)').waitFor({ state: 'attached' });
+  await panel.locator('#open-settings').click();
+  check('重新打开侧栏：AI 配置仍是折叠的', await aiKey.isHidden() && await aiFold.getAttribute('aria-expanded') === 'false');
+  await panel.locator('#sync-state').click();
   await panel.locator('#organize').click();
   check('还没填 Key 时提示去设置，窗口区没有折叠', (await statusText()) === '还没填 API key' && (await panel.locator('#window-section .sec-head').getAttribute('aria-expanded')) === 'true');
   await panel.locator('#status button', { hasText: '去设置' }).click();
-  check('去设置：显示整理标签页，焦点进 API Key 输入框，默认参考收藏', (await panel.locator('#settings-pop [data-i18n="organize"]').isVisible()) && (await panel.locator('#ai-key').evaluate((e) => e === document.activeElement && e.type === 'password')) && (await panel.locator('#ai-use-folders').isChecked()));
+  check('去设置：显示 AI 配置，自动展开并聚焦 API Key，默认参考收藏', (await aiFold.locator('[data-i18n="aiSettings"]').textContent()) === 'AI 配置' && await aiFold.getAttribute('aria-expanded') === 'true' && (await aiKey.evaluate((e) => e === document.activeElement && e.type === 'password')) && (await panel.locator('#ai-use-folders').isChecked()));
 
   // 无头 Chromium 的原生授权弹窗无法用 Playwright 点击。只替换授权结果，后台 fetch 仍走真实网络栈再由 ctx.route 拦截。
   await panel.evaluate(() => {
@@ -658,6 +674,8 @@ console.log('一键整理标签页');
   let release;
   let allowAnswer = new Promise((r) => { release = r; });
   let rejectPing = false;
+  let releasePing;
+  const allowPing = new Promise((r) => { releasePing = r; });
   await ctx.route(api, async (r) => {
     const req = r.request();
     const body = req.postDataJSON();
@@ -667,7 +685,7 @@ console.log('一键整理标签页');
       await r.fulfill({ status: 429, headers, body: 'x'.repeat(90) });
       return;
     }
-    if (body.max_tokens !== 5) await allowAnswer;
+    await (body.max_tokens === 5 ? allowPing : allowAnswer);
     const content = body.max_tokens === 5 ? '12345678901234567890后面的字不显示' : JSON.stringify({ groups: modelGroups });
     await r.fulfill({ headers, json: { choices: [{ message: { content } }] } });
   });
@@ -681,16 +699,33 @@ console.log('一键整理标签页');
   check('设置在本机以规范化地址保存', JSON.stringify(await sw.evaluate(async () => (await chrome.storage.local.get('ai.config'))['ai.config'])) === JSON.stringify({ base: 'https://api.example.test/v1', key: 'test-key', model: 'test-model', useFolders: true }));
 
   await panel.evaluate(() => { window.aiGrant = true; });
+  const test = panel.locator('#ai-test');
+  const morph = panel.locator('#organize-morph');
+  const undo = morph.getByRole('button', { name: '撤销' });
   await panel.locator('#ai-url').fill('http://api.example.test/v1');
-  await panel.locator('#ai-test').click();
+  await test.click();
   check('拒绝远程 HTTP，测试连接不会改用上一次保存的地址', (await statusText()).includes('接口需要用 HTTPS') && requests.length === 0);
   await panel.locator('#ai-url').fill('https://api.example.test/v1');
   await panel.locator('#ai-url').press('Enter');
-  await panel.locator('#ai-test').click();
+  await test.click();
+  try {
+    check('测试中：按钮禁用且文字跟随语言', await test.isDisabled() && (await test.textContent()) === '测试中…');
+    await panel.locator('#lang').selectOption('en');
+    check('测试还没结束时切到英文：按钮还是测试中', !!(await until(async () => (await test.textContent()) === 'Testing…', 1500)) && await test.isDisabled());
+  } finally {
+    releasePing();
+  }
   check('测试连接只发 ping，提示截到 20 个字', !!(await until(async () => (await statusText()) === '12345678901234567890', 5000)) && requests[0]?.worker && requests[0].auth === 'Bearer test-key' && JSON.stringify(requests[0].body) === JSON.stringify({ model: 'test-model', messages: [{ role: 'user', content: 'ping' }], max_tokens: 5 }));
+  check('成功药丸不带撤销，按钮变成绿色对勾', await morph.isVisible() && await morph.locator('button').isHidden() && await test.evaluate((b) => !b.disabled && b.textContent === '✓ Connected' && b.classList.contains('test-ok')));
+  await panel.locator('#lang').selectOption('zh');
+  check('成功时切回中文：先翻译成功状态，两秒后恢复中文默认文案', !!(await until(async () => (await test.textContent()) === '✓ 连接正常', 1500)) && !!(await until(async () => (await test.textContent()) === '测试连接', 3000)) && !(await test.evaluate((b) => b.classList.contains('test-ok'))));
   rejectPing = true;
-  await panel.locator('#ai-test').click();
-  check('测试连接失败显示 HTTP 状态和正文前 80 字', !!(await until(async () => (await statusText()) === '连接失败：HTTP 429：' + 'x'.repeat(80), 5000)));
+  await test.click();
+  check('测试失败：红色药丸保留 HTTP 状态和正文前 80 字，按钮立即恢复', !!(await until(async () => (await statusText()) === '连接失败：HTTP 429：' + 'x'.repeat(80), 5000)) && await morph.locator('button').isHidden() && await morph.evaluate((m) => getComputedStyle(m).getPropertyValue('--mix') === getComputedStyle(m).getPropertyValue('--danger')) && await test.evaluate((b) => !b.disabled && b.textContent === '测试连接'));
+  check('药丸在设置之上，右键菜单在药丸之上', await morph.evaluate((m) => {
+    const z = (e) => Number(getComputedStyle(e).zIndex);
+    return z(document.querySelector('#settings-pop')) < z(m.parentElement) && z(m.parentElement) < z(document.querySelector('#menu'));
+  }));
 
   await panel.locator('#sync-state').click();
   const lockedHead = panel.locator(`#tabs .row.group-head[data-group="${addTabs.locked}"]`);
@@ -707,10 +742,8 @@ console.log('一键整理标签页');
   await panel.keyboard.press('Escape');
   await rebuild();
   const actions = panel.locator('#status .status-act');
-  const morph = panel.locator('#organize-morph');
-  const undo = morph.getByRole('button', { name: '撤销' });
   const canvas = panel.locator('canvas#organize-fx');
-  check('发现重复标签：给出两个动作，选择前没有发请求', (await statusText()) === '有 1 个标签是重复打开的，关掉它们再整理？' && JSON.stringify(await actions.allTextContents()) === '["关掉再整理","直接整理"]' && requests.length === 2);
+  check('发现重复标签：给出两个动作，选择前没有发请求', (await panel.locator('#status .status-text').textContent()) === '有 1 个标签是重复打开的，关掉它们再整理？' && JSON.stringify(await actions.allTextContents()) === '["关掉再整理","直接整理"]' && requests.length === 2);
   await panel.evaluate(() => {
     const raf = window.requestAnimationFrame;
     window.organizeFrames = 0;

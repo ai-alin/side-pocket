@@ -85,13 +85,20 @@
     <p class="settings-note settings-note-tight" data-i18n="fontNote"></p>
     <button id="reset-look" class="settings-btn" type="button" data-i18n="resetLook"></button>
 
-    <div class="settings-title settings-title-gap" data-i18n="organize"></div>
-    <label class="settings-field"><span data-i18n="aiAddress"></span><input id="ai-url" class="settings-input" type="text" placeholder="https://api.openai.com/v1" autocomplete="off" spellcheck="false" /></label>
-    <label class="settings-field"><span data-i18n="aiKey"></span><input id="ai-key" class="settings-input" type="password" autocomplete="off" spellcheck="false" /></label>
-    <label class="settings-field"><span data-i18n="aiModel"></span><input id="ai-model" class="settings-input" type="text" placeholder="gpt-4o-mini" autocomplete="off" spellcheck="false" /></label>
-    <label class="settings-check settings-check-gap"><input id="ai-use-folders" type="checkbox" checked /><span data-i18n="aiUseFolders"></span></label>
-    <p class="settings-note settings-note-tight" data-i18n="aiNote"></p>
-    <button id="ai-test" class="settings-btn" type="button" data-i18n="aiTest"></button>
+    <div id="ai-settings" class="settings-title-gap">
+      <button id="ai-fold" class="settings-title settings-fold" type="button" aria-expanded="true" aria-controls="ai-body">
+        <span data-i18n="aiSettings"></span>
+        <span class="sec-caret" aria-hidden="true"><svg viewBox="0 0 12 12" fill="none"><path d="M4.2 2.5 7.7 6 4.2 9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+      </button>
+      <div id="ai-body" class="sec-body"><div class="sec-inner">
+        <label class="settings-field"><span data-i18n="aiAddress"></span><input id="ai-url" class="settings-input" type="text" placeholder="https://api.openai.com/v1" autocomplete="off" spellcheck="false" /></label>
+        <label class="settings-field"><span data-i18n="aiKey"></span><input id="ai-key" class="settings-input" type="password" autocomplete="off" spellcheck="false" /></label>
+        <label class="settings-field"><span data-i18n="aiModel"></span><input id="ai-model" class="settings-input" type="text" placeholder="gpt-4o-mini" autocomplete="off" spellcheck="false" /></label>
+        <label class="settings-check settings-check-gap"><input id="ai-use-folders" type="checkbox" checked /><span data-i18n="aiUseFolders"></span></label>
+        <p class="settings-note settings-note-tight" data-i18n="aiNote"></p>
+        <button id="ai-test" class="settings-btn" type="button" data-i18n="aiTest"></button>
+      </div></div>
+    </div>
 
     <div class="settings-title settings-title-gap" data-i18n="deviceNameTitle"></div>
     <input id="device-name" class="settings-input" type="text" maxlength="40" data-i18n-ph="deviceNamePh" data-i18n-label="deviceNameTitle" autocomplete="off" spellcheck="false" />

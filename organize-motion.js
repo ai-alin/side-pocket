@@ -74,18 +74,20 @@ function begin(text) {
   wake();
 }
 
-function showResult(text, failed = false) {
-  if (P.t === 0) hideResult(); // 等待开始前就失败时，从收好的圆圈重新出现
+function showResult(text, { failed = false, undo = !failed, tone = failed ? 'warn' : 'ok' } = {}) {
+  if (P.t === 0) hideResult(); // 没有等待中的圆圈时，重新进场
   if (!canvas.hidden) {
     R.t = 0;
+    cancel(matrixTimer);
     matrixTimer = after(0.46, stopMatrix);
   }
   morph.hidden = false;
   morph.classList.toggle('bad', failed);
+  morph.style.setProperty('--mix', `var(--${tone})`);
   working.textContent = '';
   mark.setAttribute('d', failed ? CROSS : TICK);
   message.textContent = message.title = text;
-  undoButton.hidden = failed;
+  undoButton.hidden = !undo;
   P.t = 0;
   A.t = W.t = G.t = D.t = 1;
   markTimer = after(0.15, () => { K.t = 1; });

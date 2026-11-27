@@ -495,7 +495,7 @@ body.is-dragging .folder-children-wrap, body.is-dragging .group-children-wrap, b
 /* ---------- 菜单 ---------- */
 .menu {
   position: fixed;
-  z-index: 10;
+  z-index: 14;
   min-width: 180px;
   padding: 4px;
   border: 1px solid var(--line);
@@ -558,7 +558,7 @@ body.is-dragging .folder-children-wrap, body.is-dragging .group-children-wrap, b
   left: 8px;
   right: 8px;
   bottom: 50px;
-  z-index: 13; /* 在设置面板上面：在设置里改了东西，提示要看得见 */
+  z-index: 13; /* 测试连接的药丸要盖过设置（12），但不能盖住右键菜单（14）。 */
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
@@ -616,7 +616,6 @@ body.is-dragging .folder-children-wrap, body.is-dragging .group-children-wrap, b
   opacity: 0;
   pointer-events: none;
 }
-.organize-morph.bad { --mix: var(--warn); }
 .organize-spin {
   position: absolute;
   inset: 0;
@@ -643,7 +642,7 @@ body.is-dragging .folder-children-wrap, body.is-dragging .group-children-wrap, b
 .organize-done svg { width: 16px; height: 16px; fill: none; stroke: var(--mix); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 .organize-done path { stroke-dasharray: 1; stroke-dashoffset: 1; }
 .organize-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.organize-morph.bad .organize-text { color: var(--warn); }
+.organize-morph.bad .organize-text { color: var(--mix); }
 .organize-done:not([inert]) { pointer-events: auto; }
 
 /* ---------- 设置 ---------- */
@@ -663,6 +662,20 @@ body.is-dragging .folder-children-wrap, body.is-dragging .group-children-wrap, b
   scrollbar-width: thin;
 }
 .settings-title { margin: 0 0 6px; font-size: var(--fs-s); font-weight: var(--fw-strong); color: var(--muted); }
+.settings-fold {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 4px 0;
+  border: none;
+  border-radius: var(--r);
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+.settings-fold:hover { background: var(--hover); color: var(--fg); }
+.settings-fold .sec-caret { opacity: 1; }
 .shortcut-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 0; }
 .shortcut-key {
   padding: 3px 8px;
@@ -684,7 +697,9 @@ body.is-dragging .folder-children-wrap, body.is-dragging .group-children-wrap, b
   font-weight: var(--fw-strong);
   cursor: pointer;
 }
-.settings-btn:hover { background: var(--hover); }
+.settings-btn:hover:not(:disabled) { background: var(--hover); }
+#ai-test:disabled { color: var(--muted); cursor: default; }
+#ai-test.test-ok { color: var(--ok); }
 .settings-input {
   width: 100%;
   box-sizing: border-box;
