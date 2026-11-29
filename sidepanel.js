@@ -1876,7 +1876,7 @@ async function organizeTabs(mode = 'merge', closeIds = []) {
     const { tabs, dropped } = O.capTabs(pickOrganizeTabs(current.filter((t) => !isSelf(t)), locked));
     if (tabs.length < 3) return showStatus(tr('aiTooFew'), 'info', 3500);
     if (dropped) showStatus(tr('aiTooMany', dropped, O.MAX_ORGANIZE_TABS), 'info', 5000);
-    // 提示出现以后标签可能关掉、跳转或挪出前 80 个，只关仍然参与且仍然重复的项。
+    // 提示出现以后标签可能关掉、跳转或挪出前 150 个，只关仍然参与且仍然重复的项。
     const confirmed = closeIds.length ? new Set(organizeDuplicates(tabs, mode).filter((id) => closeIds.includes(id))) : new Set();
     const orderBeforeClose = confirmed.size ? [...current].sort((a, b) => a.index - b.index).map((t) => t.id) : undefined;
     closedTabs = (await Promise.all(tabs.filter((t) => confirmed.has(t.id)).map(async ({ id, url, index, groupId }) => {

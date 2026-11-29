@@ -9,7 +9,9 @@ export const AI_KEY = 'ai.config';
 export const LOCKED_GROUPS_KEY = 'groups.locked'; // storage.session：{ 窗口 id: [组 id, …] }
 export const DEFAULT_BASE = 'https://api.openai.com/v1';
 export const DEFAULT_MODEL = 'gpt-4o-mini';
-export const MAX_ORGANIZE_TABS = 80;
+export const MAX_ORGANIZE_TABS = 150;
+// 整理的标签越多，模型要输出的 id 越多，超时按标签数放宽：60 秒起，每个标签加 0.3 秒，最多 120 秒。
+export const chatTimeout = (tabCount = 0) => Math.min(120000, 60000 + tabCount * 300);
 
 export function normalizeBase(input) {
   const value = input.trim();
@@ -42,6 +44,9 @@ export function capTabs(tabs) {
 export function buildRequest({ tabs, folders = [], existingGroups = [], lang, model }) {
   const names = lang === 'zh' ? '组名用中文，每组 2 到 6 个字。' : '组名用英文，每组 1 到 3 个词。';
   const exampleGroups = lang === 'zh' ? ['星图', '文档资料'] : ['Star Map', 'Documentation'];
+  // 组数参考随标签数走：大约每 20 个标签一组到每 8 个标签一组，少于 30 个时还是 3 到 6 组。
+  const groupLo = Math.max(3, Math.round(tabs.length / 20));
+  const groupHi = Math.max(groupLo + 3, Math.round(tabs.length / 8));
   const system = [
     '目标是让尽量多的标签进组。宁可组粗一点，也不要留一堆散的。只有确实和其他任何标签都不相关的，才留在组外。',
     ...(existingGroups.length ? [
@@ -49,7 +54,7 @@ export function buildRequest({ tabs, folders = [], existingGroups = [], lang, mo
     ] : []),
     '按优先级找关联：先看是不是同一个任务或项目（比如在查同一个问题、做同一个功能），再看是不是同一个网站或产品，最后看是不是同一类别。',
     '可以按类别起组名，例如「文档资料」「开发工具」「账号与设置」「购物」「视频」「社交」「邮件与消息」，也可以自己起类似的名字。不要新起没有信息量的名字：「其他」「杂项」「未分类」「Misc」「Others」「Uncategorized」。',
-    '一般分成 3 到 7 组，只作参考，标签少时不用凑数。标签多时可以按类别合并，别拆出一堆只有两个标签的小组。新建组至少 2 个标签。',
+    `这次有 ${tabs.length} 个标签，一般分成 ${groupLo} 到 ${groupHi} 组，只作参考，标签少时不用凑数。标签多时可以按类别合并，别拆出一堆只有两个标签的小组。新建组至少 2 个标签。`,
     '域名是重要线索：同一个域名或同一款产品的页面通常放在一组。遇到「设置」「控制台」「Dashboard」「登录」之类的标题，结合域名判断它属于哪个产品或类别。',
     names,
     '如果标签明显属于给出的收藏文件夹，直接用那个文件夹的原名。',

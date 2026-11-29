@@ -487,9 +487,9 @@ async function aiConfig(base) {
   return { base: savedBase, key: config.key, model: config.model || O.DEFAULT_MODEL };
 }
 
-async function chat({ base, key }, body) {
+async function chat({ base, key }, body, { timeout = O.chatTimeout() } = {}) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 60000);
+  const timer = setTimeout(() => controller.abort(), timeout);
   // 侧栏关掉后也让这次请求跑完。Chrome 30 秒没收到扩展 API 调用可能会回收后台。
   const keepAlive = setInterval(() => chrome.runtime.getPlatformInfo(), 20000);
   const redact = (value) => value.replaceAll(key, '••••');
@@ -663,7 +663,7 @@ async function aiOrganize({ base, windowId, tabs, folders, lang, mode = 'merge',
       if (g && tabIds.length) existingGroups.push({ id: g.id, title: g.title || '', color: g.color, tabIds });
     }
   }
-  const answer = await chat(config, O.buildRequest({ tabs: participating, folders, existingGroups, lang, model: config.model }));
+  const answer = await chat(config, O.buildRequest({ tabs: participating, folders, existingGroups, lang, model: config.model }), { timeout: O.chatTimeout(participating.length) });
   return run(async () => {
     // 等模型时标签可能关掉、固定、换组或换网址，写入前重新确认。
     const current = await windowTabs(windowId);

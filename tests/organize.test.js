@@ -2,7 +2,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MAX_ORGANIZE_TABS, buildRequest, capTabs, findDuplicates, normalizeBase, parseResult, pickTabs } from '../organize.js';
+import { MAX_ORGANIZE_TABS, buildRequest, chatTimeout, capTabs, findDuplicates, normalizeBase, parseResult, pickTabs } from '../organize.js';
 
 test('请求只带标签 id、标题、裁过的网址和收藏文件夹名', () => {
   const tabs = [
@@ -116,8 +116,8 @@ test('只选未固定的 HTTP、HTTPS 和本地文件标签', () => {
   assert.deepEqual(pickTabs(tabs).map((t) => t.id), [0, 1, 2]);
 });
 
-test('按标签栏顺序取前 80 个，报告没参与的数量，不改原数组', () => {
-  assert.equal(MAX_ORGANIZE_TABS, 80);
+test('按标签栏顺序取前 150 个，报告没参与的数量，不改原数组', () => {
+  assert.equal(MAX_ORGANIZE_TABS, 150);
   const tabs = Array.from({ length: MAX_ORGANIZE_TABS + 2 }, (_, index) => ({ id: 1000 - index, index })).reverse();
   const { tabs: capped, dropped } = capTabs(tabs);
   assert.equal(dropped, 2);
@@ -135,4 +135,19 @@ test('接口地址补协议、去尾斜杠，只允许本机用 HTTP', () => {
   assert.throws(() => normalizeBase('http://api.example.test/v1'), /HTTPS/);
   assert.throws(() => normalizeBase('http://localhost.example.test/v1'), /HTTPS/);
   assert.throws(() => normalizeBase('https://*.example.test/v1'), /有效的接口地址/);
+});
+
+test('组数参考随标签数走：少的时候 3 到 6 组，150 个时 8 到 19 组', () => {
+  const make = (n) => Array.from({ length: n }, (_, i) => ({ id: i + 1, title: `t${i}`, url: `https://a.example/${i}` }));
+  const prompt = (n) => buildRequest({ tabs: make(n), lang: 'zh', model: 'm' }).messages[0].content;
+  assert.match(prompt(5), /这次有 5 个标签，一般分成 3 到 6 组/);
+  assert.match(prompt(40), /这次有 40 个标签，一般分成 3 到 6 组/);
+  assert.match(prompt(150), /这次有 150 个标签，一般分成 8 到 19 组/);
+});
+
+test('超时按标签数放宽：60 秒起，每个标签 0.3 秒，120 秒封顶', () => {
+  assert.equal(chatTimeout(), 60000);
+  assert.equal(chatTimeout(80), 84000);
+  assert.equal(chatTimeout(150), 105000);
+  assert.equal(chatTimeout(400), 120000);
 });
