@@ -657,7 +657,8 @@ console.log('一键整理标签页');
       return groupId;
     };
     await group([a, c], '旧组', 'purple', true);
-    const mixed = await group([ignored, b], '保留组', 'cyan', false);
+    const mixed = await group([ignored, b, dup], '保留组', 'cyan', false);
+    await chrome.tabs.move(dup, { index: (await chrome.tabs.get(b)).index }); // 放在原组中间，验证撤销会排回去。
     const locked = await group([lockA, lockB], '锁住的组', 'orange', true);
     return { pinned, a, b, c, d, dup, e, f, ignored, mixed, lockA, lockB, locked };
   }, panelWin);
@@ -665,7 +666,12 @@ console.log('一键整理标签页');
     const groups = new Map((await chrome.tabGroups.query({ windowId })).map(({ id, title, color, collapsed }) => [id, { title, color, collapsed }]));
     return (await chrome.tabs.query({ windowId })).sort((a, b) => a.index - b.index).map(({ id, groupId }) => ({ id, group: groups.get(groupId) || null }));
   }, panelWin);
-  const beforeOrganize = (await nativeLayout()).filter((t) => t.id !== addTabs.dup);
+  const duplicateUrl = 'http://site.test/org-a?private=yes#duplicate';
+  const findTabByUrl = (url) => sw.evaluate(async ([windowId, url]) => (await chrome.tabs.query({ windowId }))
+    .find((t) => (t.pendingUrl || t.url) === url), [panelWin, url]);
+  const findDuplicate = () => findTabByUrl(duplicateUrl);
+  const beforeClose = await nativeLayout();
+  const beforeOrganize = beforeClose.filter((t) => t.id !== addTabs.dup);
   const requests = [];
   let modelGroups = [
     { title: '阅读', color: 'blue', tabIds: [addTabs.e, addTabs.f] },
@@ -674,6 +680,7 @@ console.log('一键整理标签页');
   let release;
   let allowAnswer = new Promise((r) => { release = r; });
   let rejectPing = false;
+  let rejectOrganize = false;
   let releasePing;
   const allowPing = new Promise((r) => { releasePing = r; });
   await ctx.route(api, async (r) => {
@@ -683,6 +690,10 @@ console.log('一键整理标签页');
     const headers = { 'Access-Control-Allow-Origin': '*' };
     if (body.max_tokens === 5 && rejectPing) {
       await r.fulfill({ status: 429, headers, body: 'x'.repeat(90) });
+      return;
+    }
+    if (body.max_tokens !== 5 && rejectOrganize) {
+      await r.fulfill({ status: 500, headers, body: '模拟模型错误' });
       return;
     }
     await (body.max_tokens === 5 ? allowPing : allowAnswer);
@@ -788,9 +799,13 @@ console.log('一键整理标签页');
   await sw.evaluate((id) => chrome.tabs.remove(id), addTabs.d);
   if (done) await undo.click();
   check('点击撤销立即收掉整理药丸', await morph.isHidden());
-  const expected = beforeOrganize.filter((t) => t.id !== addTabs.d);
-  const restored = await until(async () => (await statusText()) === '已恢复', 5000);
-  check('撤销恢复组名、颜色、折叠和原顺序，跳过已关标签', !!restored && JSON.stringify(await nativeLayout()) === JSON.stringify(expected) && (await sw.evaluate(async (id) => (await chrome.tabs.get(id)).groupId, addTabs.ignored)) === addTabs.mixed, JSON.stringify([await statusText(), expected, await nativeLayout()]));
+  const restored = await until(async () => (await statusText()) === '已恢复，重新打开了 1 个标签' && await findDuplicate(), 5000);
+  const expected = beforeClose.filter((t) => t.id !== addTabs.d)
+    .map((t) => t.id === addTabs.dup ? { ...t, id: restored?.id } : t);
+  check('撤销恢复组名、颜色、折叠和原顺序，跳过后来手动关闭的标签', !!restored && JSON.stringify(await nativeLayout()) === JSON.stringify(expected), JSON.stringify([await statusText(), expected, await nativeLayout()]));
+  check('关掉再整理后撤销：按完整网址重开，回到原组中间，且不抢焦点', !!restored && restored.id !== addTabs.dup && restored.groupId === addTabs.mixed && !restored.active, JSON.stringify(restored));
+  if (restored) await sw.evaluate((id) => chrome.tabs.remove(id), restored.id);
+  const withoutDuplicate = expected.filter((t) => t.id !== restored?.id && t.id !== addTabs.dup);
 
   // 模拟创建了新组、但还没改完组名时遇到 Chrome 错误。
   await sw.evaluate(() => {
@@ -800,7 +815,7 @@ console.log('一键整理标签页');
   });
   await rebuild();
   const rollback = await until(async () => (await statusText()) === '整理失败：模拟写组失败', 8000);
-  check('新组写到一半失败：回滚后才提示出错', !!rollback && JSON.stringify(await nativeLayout()) === JSON.stringify(expected), JSON.stringify([await statusText(), await nativeLayout()]));
+  check('新组写到一半失败：回滚后才提示出错', !!rollback && JSON.stringify(await nativeLayout()) === JSON.stringify(withoutDuplicate), JSON.stringify([await statusText(), await nativeLayout()]));
   const workGroup = await sw.evaluate(async (old) => {
     self.restoreGroupUpdate();
     const { groupId } = await chrome.tabs.get(old);
@@ -832,6 +847,34 @@ console.log('一键整理标签页');
   const mergeRestored = await until(async () => (await statusText()) === '已恢复'
     && JSON.stringify(await nativeLayout()) === JSON.stringify(beforeMerge), 5000);
   check('撤销增量整理：新成员回到组外原位，已有组 ID 保持', !!mergeRestored && await sw.evaluate(async (id) => (await chrome.tabs.get(id)).groupId, addTabs.a) === workGroup, JSON.stringify(await nativeLayout()));
+  const failedDuplicateId = await sw.evaluate(async ([windowId, url, groupId, before]) => {
+    const { id } = await chrome.tabs.create({ windowId, url, active: false });
+    await chrome.tabs.group({ tabIds: id, groupId });
+    await chrome.tabs.move(id, { index: (await chrome.tabs.get(before)).index });
+    return id;
+  }, [panelWin, duplicateUrl, addTabs.mixed, addTabs.b]);
+  const soloUrl = 'http://site.test/org-f#solo-duplicate';
+  const soloId = await sw.evaluate(async ([windowId, url]) => {
+    const { id } = await chrome.tabs.create({ windowId, url, active: false });
+    await chrome.tabs.group({ tabIds: id, createProperties: { windowId } });
+    return id;
+  }, [panelWin, soloUrl]);
+  const beforeFailedOrganize = await nativeLayout();
+  await until(async () => await same() && (await findDuplicate())?.url === duplicateUrl && (await findTabByUrl(soloUrl))?.url === soloUrl, 5000);
+  rejectOrganize = true;
+  await rebuild();
+  await actions.filter({ hasText: '关掉再整理' }).click();
+  const failedOrganize = await until(async () => (await statusText()) === '整理失败：HTTP 500：模拟模型错误' && await undo.isVisible(), 5000);
+  check('模型报 500：重复标签确实关了，失败药丸仍能撤销', !!failedOrganize && !(await findDuplicate()) && !(await findTabByUrl(soloUrl)));
+  if (failedOrganize) await undo.click();
+  const restoredOnError = await until(async () => (await statusText()) === '已恢复，重新打开了 2 个标签' && await findDuplicate(), 5000);
+  const restoredSolo = await findTabByUrl(soloUrl);
+  const expectedOnError = beforeFailedOrganize.map((t) => t.id === failedDuplicateId ? { ...t, id: restoredOnError?.id }
+    : t.id === soloId ? { id: restoredSolo?.id, group: null } : t);
+  check('撤销失败的整理：重开原网址，其他标签和组都不动', !!restoredOnError && restoredOnError.id !== failedDuplicateId
+    && restoredOnError.groupId === addTabs.mixed && JSON.stringify(await nativeLayout()) === JSON.stringify(expectedOnError), JSON.stringify([await statusText(), expectedOnError, await nativeLayout()]));
+  check('被关标签的原组已经消失：重开后留在组外', !!restoredSolo && restoredSolo.id !== soloId && restoredSolo.groupId === -1);
+  for (const t of [await findDuplicate(), restoredSolo]) if (t) await sw.evaluate((id) => chrome.tabs.remove(id), t.id);
   await ctx.unroute(api);
   await panel.evaluate(() => { window.restoreAiPermissions(); document.querySelector('#status').hidden = true; });
   await sw.evaluate(async (ids) => {

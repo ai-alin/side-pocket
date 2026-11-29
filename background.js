@@ -27,7 +27,7 @@ const HEARTBEAT_MIN = 30;
 const LAST_KEY = 'devices.last'; // storage.local：上次上传的内容摘要、块数、每一块的内容；{ off: true } = 已停止上传并删掉了清单
 const SHARE_KEY = 'devices.share'; // storage.local：false = 不上传这台电脑开着的网页（默认上传）
 const UNDO_KEY = 'undo.removed'; // storage.session：刚删掉的置顶 / 收藏，撤销时照着重建
-const ORGANIZE_UNDO = 'organize.undo'; // storage.session：整理前的标签顺序和分组
+const ORGANIZE_UNDO = 'organize.undo'; // storage.session：整理前的标签顺序、分组和关掉的重复标签
 const NO_GROUP = chrome.tabGroups.TAB_GROUP_ID_NONE;
 const NAME_KEY = 'deviceName'; // storage.local：这台电脑的名字
 const BACKUP_KEY = 'backup.before0100'; // storage.local：升级到 0.10.0 删除旧数据前的完整备份
@@ -561,7 +561,34 @@ function tabBlocks(tabs) {
 const moveBlock = ({ tab }, index) => tab.groupId === NO_GROUP
   ? chrome.tabs.move(tab.id, { index }) : chrome.tabGroups.move(tab.groupId, { index });
 
-async function restoreOrganize({ windowId, tabs, groups, order, lockedGroupIds = [], collapsedMergeGroupId }) {
+async function reopenOrganizeTabs(windowId, closedTabs) {
+  const reopened = new Map();
+  const rejoined = new Set();
+  if (!closedTabs.length) return { reopened, rejoined };
+  const groupIds = new Set((await chrome.tabGroups.query({ windowId })).map((g) => g.id));
+  for (const { id, url, index, groupId, pinned } of closedTabs) {
+    const tab = await chrome.tabs.create({ windowId, url, index, active: false, pinned });
+    reopened.set(id, tab.id);
+    if (groupIds.has(groupId)) {
+      if (tab.groupId !== groupId) await chrome.tabs.group({ tabIds: tab.id, groupId });
+      rejoined.add(groupId);
+    } else if (tab.groupId !== NO_GROUP) {
+      // 创建时 Chrome 可能自动加到插入位置所在的组，原组不在了就留在组外。
+      await chrome.tabs.ungroup(tab.id);
+    }
+  }
+  return { reopened, rejoined };
+}
+
+async function restoreOrganize({ windowId, tabs = [], groups = [], order, closedTabs = [], lockedGroupIds = [], collapsedMergeGroupId }) {
+  if (closedTabs.length) closedTabs = [...closedTabs].sort((a, b) => a.index - b.index);
+  const closedOnly = !order;
+  if (closedOnly) {
+    // 模型没成功，没有改过分组。把关掉的标签按原下标插回撤销时的顺序。
+    order = (await windowTabs(windowId)).map((t) => t.id);
+    for (const { id, index } of closedTabs) order.splice(index, 0, id);
+  }
+  const { reopened, rejoined } = await reopenOrganizeTabs(windowId, closedTabs);
   const current = await windowTabs(windowId);
   const byId = new Map(current.map((t) => [t.id, t]));
   const locked = new Set(lockedGroupIds);
@@ -569,14 +596,14 @@ async function restoreOrganize({ windowId, tabs, groups, order, lockedGroupIds =
     const now = byId.get(t.id);
     return now && !now.pinned && !locked.has(now.groupId);
   });
-  const ids = new Set(returning.map((t) => t.id));
+  const ids = new Set([...returning.map((t) => t.id), ...reopened.values()]);
   const changed = returning.filter((t) => byId.get(t.id).groupId !== t.groupId);
   const grouped = changed.filter((t) => byId.get(t.id).groupId !== NO_GROUP).map((t) => t.id);
   if (grouped.length) await chrome.tabs.ungroup(grouped);
 
   // 原组里还有没参与整理的标签时，接回这个组，保留它的 id 和成员。
   const remainingGroups = new Map((await chrome.tabGroups.query({ windowId })).map((g) => [g.id, g]));
-  const restored = new Set();
+  const restored = rejoined;
   for (const g of groups) {
     const tabIds = changed.filter((t) => t.groupId === g.id).map((t) => t.id);
     if (!tabIds.length) {
@@ -590,7 +617,8 @@ async function restoreOrganize({ windowId, tabs, groups, order, lockedGroupIds =
     restored.add(id);
   }
 
-  const ranks = new Map(order.map((id, index) => [id, index]));
+  // 创建和加组都会挪动标签；原下标只是插入起点，最后按换成新 id 的快照顺序排一遍。
+  const ranks = new Map(order.map((id, index) => [reopened.get(id) ?? id, index]));
   const rank = (t) => t.pinned ? -1 : ranks.get(t.id) ?? order.length + t.index;
   const blocks = tabBlocks(await windowTabs(windowId));
   for (const members of blocks) {
@@ -599,33 +627,43 @@ async function restoreOrganize({ windowId, tabs, groups, order, lockedGroupIds =
     const items = members.map((t) => ({ id: t.id, fixed: !ids.has(t.id), rank: rank(t), size: 1 }));
     await moveIntoOrder(items, start, ({ id }, index) => chrome.tabs.move(id, { index: index < 0 ? start + members.length - 1 : index }));
   }
-  const items = blocks.map((members) => ({
-    tab: members[0],
-    fixed: members[0].pinned || locked.has(members[0].groupId),
-    rank: Math.min(...members.map(rank)),
-    size: members.length,
-  }));
+  const items = blocks.map((members) => {
+    const tab = members[0];
+    // 失败时只挪重开的标签，已有的组继续以原本就在窗口里的成员为准。
+    const staying = closedOnly ? members.filter((t) => !ids.has(t.id)) : [];
+    return {
+      tab,
+      fixed: tab.pinned || locked.has(tab.groupId) || staying.length > 0,
+      rank: Math.min(...(staying.length ? staying : members).map(rank)),
+      size: members.length,
+    };
+  });
   await moveIntoOrder(items, 0, moveBlock);
+  return reopened.size;
 }
 
-async function aiOrganize({ base, windowId, tabs, folders, lang, mode = 'merge', lockedGroupIds = [] }) {
+async function aiOrganize({ base, windowId, tabs, folders, lang, mode = 'merge', lockedGroupIds = [], closedTabs = [], orderBeforeClose }) {
+  // 侧栏已经关了重复标签。先记下能重开的信息，权限检查或模型失败时也能撤销。
+  const closedOnly = closedTabs.length ? { windowId, closedTabs } : null;
+  if (closedOnly) await run(() => chrome.storage.session.set({ [ORGANIZE_UNDO]: closedOnly }));
   const config = await aiConfig(base);
   const locked = new Set(lockedGroupIds);
   const requested = new Set(O.pickTabs(tabs).map((t) => t.id));
   const eligible = (current) => O.pickTabs(current).filter((t) => requested.has(t.id) && !isSelf(t) && !locked.has(t.groupId));
   const initial = await windowTabs(windowId);
-  const participating = eligible(initial);
+  const { tabs: participating } = O.capTabs(eligible(initial));
   if (participating.length < 3) throw new Error(tr('aiTooFew'));
+  const urls = new Map(participating.map((t) => [t.id, t.url]));
   const existingGroups = [];
   if (mode === 'merge') {
     const groups = new Map((await chrome.tabGroups.query({ windowId })).map((g) => [g.id, g]));
     for (const members of tabBlocks(initial)) {
       const g = groups.get(members[0].groupId);
-      if (g && !locked.has(g.id)) existingGroups.push({ id: g.id, title: g.title || '', color: g.color, tabIds: members.map((t) => t.id) });
+      const tabIds = members.filter((t) => urls.has(t.id)).map((t) => t.id);
+      if (g && tabIds.length) existingGroups.push({ id: g.id, title: g.title || '', color: g.color, tabIds });
     }
   }
   const answer = await chat(config, O.buildRequest({ tabs: participating, folders, existingGroups, lang, model: config.model }));
-  const urls = new Map(participating.map((t) => [t.id, t.url]));
   return run(async () => {
     // 等模型时标签可能关掉、固定、换组或换网址，写入前重新确认。
     const current = await windowTabs(windowId);
@@ -636,12 +674,12 @@ async function aiOrganize({ base, windowId, tabs, folders, lang, mode = 'merge',
     } catch {
       throw new Error(tr('aiBadResult'));
     }
-    return applyOrganize({ windowId, current, before, result, folders, mode, locked });
+    return applyOrganize({ windowId, current, before, result, folders, mode, locked, closedOnly, orderBeforeClose });
   });
 }
 
 /** 把模型结果写进 Chrome 标签组（走串行队列，和撤销不交错）；写之前存快照 */
-async function applyOrganize({ windowId, current, before, result, folders, mode, locked }) {
+async function applyOrganize({ windowId, current, before, result, folders, mode, locked, closedOnly, orderBeforeClose }) {
   const previousGroups = await chrome.tabGroups.query({ windowId });
   const previousIds = new Set(previousGroups.map((g) => g.id));
   const assignments = result.groups.filter((g) => g.groupId == null || previousIds.has(g.groupId));
@@ -655,7 +693,8 @@ async function applyOrganize({ windowId, current, before, result, folders, mode,
     at: Date.now(),
     tabs: before.filter((t) => modified.has(t.id)).map(({ id, index, groupId }) => ({ id, index, groupId })),
     groups: previousGroups.map((g) => ({ id: g.id, ...groupProps(g) })),
-    order: current.map((t) => t.id),
+    order: (closedOnly && orderBeforeClose) || current.map((t) => t.id),
+    closedTabs: closedOnly?.closedTabs || [],
     lockedGroupIds: [...locked],
     // Chrome 把当前标签补进折叠的组时会展开它，撤销时再折回去。
     collapsedMergeGroupId: previousGroups.find((g) => g.collapsed && g.id === activeMergeGroup)?.id ?? null,
@@ -679,8 +718,10 @@ async function applyOrganize({ windowId, current, before, result, folders, mode,
     });
     await moveIntoOrder(items, 0, moveBlock);
   } catch (e) {
-    // 恢复本身失败时留下快照，原始错误仍然要返回侧栏。
-    await restoreOrganize(snapshot).then(() => chrome.storage.session.remove(ORGANIZE_UNDO)).catch(() => {});
+    // 自动回滚已写的分组。关掉的标签只在用户点撤销时重开；回滚失败就保留完整快照。
+    await restoreOrganize({ ...snapshot, order: current.map((t) => t.id), closedTabs: [] }).then(() => closedOnly
+      ? chrome.storage.session.set({ [ORGANIZE_UNDO]: closedOnly })
+      : chrome.storage.session.remove(ORGANIZE_UNDO)).catch(() => {});
     throw e;
   }
   const created = assignments.filter((g) => g.groupId == null);
@@ -696,9 +737,9 @@ function aiUndo({ windowId }) {
   return run(async () => {
     const snapshot = (await chrome.storage.session.get(ORGANIZE_UNDO))[ORGANIZE_UNDO];
     if (!snapshot || snapshot.windowId !== windowId) return false;
-    await restoreOrganize(snapshot);
+    const reopened = await restoreOrganize(snapshot);
     await chrome.storage.session.remove(ORGANIZE_UNDO);
-    return true;
+    return { reopened };
   });
 }
 

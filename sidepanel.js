@@ -1840,8 +1840,9 @@ async function aiOp(op, args) {
 
 async function undoOrganize() {
   try {
-    if (!(await aiOp('aiUndo', { windowId: winId }))) return showStatus(tr('aiUndoGone'), 'warn', 3500);
-    showStatus(tr('aiRestored'), 'info', 2500);
+    const result = await aiOp('aiUndo', { windowId: winId });
+    if (!result) return showStatus(tr('aiUndoGone'), 'warn', 3500);
+    showStatus(result.reopened ? tr('aiReopened', result.reopened) : tr('aiRestored'), 'info', 2500);
   } catch (e) {
     showOpError(e);
   } finally {
@@ -1863,6 +1864,7 @@ async function organizeTabs(mode = 'merge', closeIds = []) {
   organizeButton.disabled = true;
   const list = $('#tabs');
   let resumeTimer;
+  let closedTabs = [];
   try {
     const base = O.normalizeBase(aiBaseInput.value.trim() || O.DEFAULT_BASE);
     const saving = aiSave;
@@ -1870,14 +1872,23 @@ async function organizeTabs(mode = 'merge', closeIds = []) {
     await saving;
 
     const locked = new Set(lockedGroupIds);
-    let tabs = pickOrganizeTabs((await chrome.tabs.query({ windowId: winId })).filter((t) => !isSelf(t)), locked);
-    if (closeIds.length) {
-      // 提示出现以后可能有标签关掉或跳转了，只关仍然重复的那几项。
-      const confirmed = organizeDuplicates(tabs, mode).filter((id) => closeIds.includes(id));
-      if (confirmed.length) await chrome.tabs.remove(confirmed);
-      tabs = tabs.filter((t) => !confirmed.includes(t.id));
-    }
+    const current = await chrome.tabs.query({ windowId: winId });
+    const { tabs, dropped } = O.capTabs(pickOrganizeTabs(current.filter((t) => !isSelf(t)), locked));
     if (tabs.length < 3) return showStatus(tr('aiTooFew'), 'info', 3500);
+    if (dropped) showStatus(tr('aiTooMany', dropped, O.MAX_ORGANIZE_TABS), 'info', 5000);
+    // 提示出现以后标签可能关掉、跳转或挪出前 80 个，只关仍然参与且仍然重复的项。
+    const confirmed = closeIds.length ? new Set(organizeDuplicates(tabs, mode).filter((id) => closeIds.includes(id))) : new Set();
+    const orderBeforeClose = confirmed.size ? [...current].sort((a, b) => a.index - b.index).map((t) => t.id) : undefined;
+    closedTabs = (await Promise.all(tabs.filter((t) => confirmed.has(t.id)).map(async ({ id, url, index, groupId }) => {
+      try {
+        await chrome.tabs.remove(id);
+        return { id, url, index, groupId, pinned: false };
+      } catch {
+        return null; // 点下去时已经关了的标签，不算这次操作关掉的。
+      }
+    }))).filter(Boolean);
+    const closed = new Set(closedTabs.map((t) => t.id));
+    const remaining = tabs.filter((t) => !closed.has(t.id));
     const folders = aiConfig.useFolders === false ? [] : Object.values(state.nodes)
       .filter((n) => n.type === 'folder').map(({ title, color }) => ({ title, color }));
     // Chrome 会在写组的每一步发事件。等整批写完，再一次性换成最新的列表。
@@ -1891,12 +1902,13 @@ async function organizeTabs(mode = 'merge', closeIds = []) {
     list.inert = true;
     if (secCollapsed.window) toggleSection('window');
     $('#window-section > .sec-head').scrollIntoView({ block: 'start', behavior: Motion.reduce ? 'auto' : 'smooth' });
-    organizeMotion.begin(tr('aiWorking', tabs.length));
-    const result = await aiOp('aiOrganize', { base, windowId: winId, tabs, folders, lang: getLang(), mode, lockedGroupIds: [...locked] });
+    organizeMotion.begin(tr('aiWorking', remaining.length));
+    const result = await aiOp('aiOrganize', { base, windowId: winId, tabs: remaining, folders, lang: getLang(), mode,
+      lockedGroupIds: [...locked], closedTabs, orderBeforeClose });
     await refresh({ organizeResult: true }).catch((e) => console.warn('[side-pocket] 整理后读取标签失败', e));
     organizeMotion.showResult(tr('aiDone', result.groups, result.fromFolders, result.ungrouped, result.added));
   } catch (e) {
-    organizeMotion.showResult(tr('aiFailed', e.message), { failed: true });
+    organizeMotion.showResult(tr('aiFailed', e.message), { failed: true, undo: closedTabs.length > 0 });
   } finally {
     clearTimeout(resumeTimer);
     tabsRefreshPaused = false;
@@ -1918,7 +1930,7 @@ function startOrganize(mode) {
       aiKeyInput.focus();
     },
   });
-  const tabs = pickOrganizeTabs(winTabs, lockedGroupIds);
+  const { tabs } = O.capTabs(pickOrganizeTabs(winTabs, lockedGroupIds));
   if (tabs.length < 3) return showStatus(tr('aiTooFew'), 'info', 3500);
   const duplicates = organizeDuplicates(tabs, mode);
   if (duplicates.length) return showStatus(tr('aiDuplicates', duplicates.length), 'info', 20000, [

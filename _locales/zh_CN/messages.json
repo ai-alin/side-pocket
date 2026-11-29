@@ -1,5 +1,5 @@
 {
-  "extDesc": { "message": "Chrome 侧边栏：这个窗口的标签和 Chrome 标签栏一模一样；还能看到你其他电脑上开着的网页，点一下接着看。置顶和收藏存在 Chrome 书签里。" },
+  "extDesc": { "message": "Chrome 侧边栏：这个窗口的标签和标签组、置顶和收藏，还能看到你其他电脑上开着的网页。可选：用自己的 API Key 一键把标签整理成标签组。" },
   "actionTitle": { "message": "打开或关闭 Side Pocket" },
   "cmdToggle": { "message": "打开或关闭侧边栏" }
 }

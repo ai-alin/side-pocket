@@ -9,6 +9,7 @@ export const AI_KEY = 'ai.config';
 export const LOCKED_GROUPS_KEY = 'groups.locked'; // storage.session：{ 窗口 id: [组 id, …] }
 export const DEFAULT_BASE = 'https://api.openai.com/v1';
 export const DEFAULT_MODEL = 'gpt-4o-mini';
+export const MAX_ORGANIZE_TABS = 80;
 
 export function normalizeBase(input) {
   const value = input.trim();
@@ -29,6 +30,13 @@ export const aiPermission = (base) => ({ origins: [`${new URL(base).origin}/*`] 
 
 export function pickTabs(tabs) {
   return tabs.filter((t) => !t.pinned && /^(https?|file):\/\//i.test(t.url || ''));
+}
+
+export function capTabs(tabs) {
+  return {
+    tabs: [...tabs].sort((a, b) => a.index - b.index).slice(0, MAX_ORGANIZE_TABS),
+    dropped: Math.max(0, tabs.length - MAX_ORGANIZE_TABS),
+  };
 }
 
 export function buildRequest({ tabs, folders = [], existingGroups = [], lang, model }) {
@@ -72,8 +80,14 @@ export function buildRequest({ tabs, folders = [], existingGroups = [], lang, mo
   };
 }
 
-const nameKey = (title = '') => title.trim().toLowerCase();
-export const matchingFolder = (title, folders) => folders.find((f) => nameKey(f.title) === nameKey(title));
+// 先把换行等空白换成空格，再去掉控制字符；零宽字符有时夹在两段空白中间。
+const cleanGroupName = (title = '') => title.replace(/\p{White_Space}+/gu, ' ').trim()
+  .replace(/[\p{Cc}\p{Cf}]/gu, '').replace(/ +/g, ' ').trim();
+const nameKey = (title) => cleanGroupName(title).toLowerCase();
+export function matchingFolder(title, folders) {
+  const key = nameKey(title);
+  return folders.find((f) => nameKey(f.title) === key);
+}
 
 export function parseResult(text, { validIds, folders = [], existingGroups = [] }) {
   let raw;
@@ -88,15 +102,17 @@ export function parseResult(text, { validIds, folders = [], existingGroups = [] 
   const groups = [];
   for (const [index, g] of raw.groups.entries()) {
     if (typeof g?.title !== 'string' || !Array.isArray(g.tabIds)) continue;
+    const name = cleanGroupName(g.title);
+    if (!name) continue;
     const tabIds = [...new Set(g.tabIds)].filter((id) => left.has(id));
-    const existing = existingGroups.find(({ title }) => nameKey(title) === nameKey(g.title));
+    const existing = existingGroups.find(({ title }) => nameKey(title) === name.toLowerCase());
     if (existing) {
       if (!tabIds.length) continue;
       groups.push({ title: existing.title || '', color: existing.color, groupId: existing.id, tabIds });
     } else {
-      if (tabIds.length < 2 || !g.title.trim()) continue;
-      const title = [...g.title.trim()].slice(0, 24).join('');
-      const folder = matchingFolder(g.title, folders);
+      if (tabIds.length < 2) continue;
+      const title = [...name].slice(0, 24).join('');
+      const folder = matchingFolder(name, folders);
       let color = FOLDER_COLORS.includes(g.color) ? g.color : FOLDER_COLORS[index % FOLDER_COLORS.length];
       if (FOLDER_COLORS.includes(folder?.color)) color = folder.color;
       groups.push({ title, color, tabIds });

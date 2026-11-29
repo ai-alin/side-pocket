@@ -48,6 +48,8 @@ This feature makes no network requests by default. After you enter an API key an
 
 The connection test sends a short test message with your configured model and key. The developer does not receive these requests or their results. Your key is stored in `chrome.storage.local` and is never synced. Undo information, which contains tab IDs, order and group details, is kept in Chrome's session storage.
 
+Each organization and each connection test is one request to your provider, billed by them to your account under their terms. Side Pocket sends at most 80 tabs per organization. The provider's reply, including any error text, is shown in the side panel and not stored. You can undo an organization for ten seconds afterwards, and only within the current browser session: closing Chrome discards the undo information. If you chose to close duplicate tabs before organizing, undo reopens them.
+
 The `optional_host_permissions` declaration lets you choose an API provider. Side Pocket asks Chrome for access to the specific address's origin when you save the address, test the connection or organize tabs. HTTPS is required except for HTTP services on `localhost` and `127.0.0.1`.
 
 ## Permissions
@@ -126,6 +128,8 @@ Side Pocket 没有自己的服务器。开发者收不到、看不到、也不�
 这个功能默认不联网。填好 API Key 并点击整理后，Side Pocket 才会把这个窗口里参与整理的标签 ID、标题和网址直接发给你填的 OpenAI 兼容接口。网址会裁掉查询参数和片段。勾选参考收藏时也会发送收藏文件夹名，颜色在本机匹配。
 
 测试连接只用设置里的模型和 API Key 发一条简短的测试消息。开发者不经手请求和结果。API Key 存在本机的 `chrome.storage.local` 里，不会同步。撤销需要的标签 ID、顺序和组信息暂存在 Chrome 的会话存储里。
+
+每次整理和每次测试连接都是向你的服务商发一次请求，费用由服务商按它的规则记在你的账户上。一次整理最多发 80 个标签。服务商返回的内容（包括报错原文）会显示在侧栏里，不保存。整理后 10 秒内可以撤销，而且只在这次浏览器会话里有效，关掉 Chrome 撤销信息就没了。如果整理前你选了关掉重复标签，撤销时会把它们重新打开。
 
 `optional_host_permissions` 让你可以选自己的服务商。保存接口地址、测试连接或整理标签时，Side Pocket 只向 Chrome 申请访问该地址所在的来源。接口地址须用 HTTPS，本机的 `localhost` 和 `127.0.0.1` 可以用 HTTP。
 

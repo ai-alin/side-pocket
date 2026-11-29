@@ -2,7 +2,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildRequest, findDuplicates, normalizeBase, parseResult, pickTabs } from '../organize.js';
+import { MAX_ORGANIZE_TABS, buildRequest, capTabs, findDuplicates, normalizeBase, parseResult, pickTabs } from '../organize.js';
 
 test('请求只带标签 id、标题、裁过的网址和收藏文件夹名', () => {
   const tabs = [
@@ -57,6 +57,23 @@ test('结果去围栏、清理组名和成员，有效组才占用标签 id', ()
   }
 });
 
+test('组名折成一行，清掉控制字符，收藏和已有组也按干净的名字匹配', () => {
+  const groups = [
+    { title: '​\u0000', tabIds: [1, 2] },
+    { title: ' 阅﻿读\n​\t 清\u0000单 ', color: 'pink', tabIds: [1, 2] },
+    { title: ' 工​作\n', tabIds: [3] },
+  ];
+  const folders = [{ title: '阅读\t清单', color: 'green' }];
+  const existingGroups = [{ id: 8, title: '工作', color: 'cyan', tabIds: [4] }];
+  assert.deepEqual(parseResult(JSON.stringify({ groups }), { validIds: [1, 2, 3, 4], folders, existingGroups }), {
+    groups: [
+      { title: '阅读 清单', color: 'green', tabIds: [1, 2] },
+      { title: '工作', color: 'cyan', groupId: 8, tabIds: [3] },
+    ],
+    ungrouped: [],
+  });
+});
+
 test('增量整理把已有组的原名、颜色和成员发给模型', () => {
   const existingGroups = [{ id: 8, title: '工作', color: 'cyan', tabIds: [1, 2], collapsed: true }];
   const request = buildRequest({ tabs: [], existingGroups, lang: 'zh', model: 'test-model' });
@@ -97,6 +114,17 @@ test('只选未固定的 HTTP、HTTPS 和本地文件标签', () => {
     'chrome-extension://example/sidepanel.html', 'ftp://example.test', undefined].map((url, id) => ({ url, id }));
   tabs.push({ id: 8, url: 'https://example.test', pinned: true });
   assert.deepEqual(pickTabs(tabs).map((t) => t.id), [0, 1, 2]);
+});
+
+test('按标签栏顺序取前 80 个，报告没参与的数量，不改原数组', () => {
+  assert.equal(MAX_ORGANIZE_TABS, 80);
+  const tabs = Array.from({ length: MAX_ORGANIZE_TABS + 2 }, (_, index) => ({ id: 1000 - index, index })).reverse();
+  const { tabs: capped, dropped } = capTabs(tabs);
+  assert.equal(dropped, 2);
+  assert.deepEqual(capped, tabs.slice(2).reverse());
+  assert.equal(tabs[0].index, MAX_ORGANIZE_TABS + 1);
+  assert.deepEqual(capTabs(capped), { tabs: capped, dropped: 0 });
+  assert.deepEqual(capTabs([]), { tabs: [], dropped: 0 });
 });
 
 test('接口地址补协议、去尾斜杠，只允许本机用 HTTP', () => {
