@@ -1810,11 +1810,12 @@ function fillAiUi(config) {
   for (const [input, field] of [[aiBaseInput, 'base'], [aiKeyInput, 'key'], [aiModelInput, 'model']]) {
     if (document.activeElement !== input && (!previous || previous[field] !== aiConfig[field])) input.value = aiConfig[field] || '';
   }
-  aiFolderColors.checked = aiConfig.folderColors !== false;
+  aiFolderColors.checked = (aiConfig.folderColors ?? aiConfig.useFolders) !== false; // useFolders 是 0.13 开发版的旧键
 }
 
 function saveAiConfig(patch) {
-  aiConfig = { base: '', key: '', model: '', folderColors: true, ...aiConfig, ...patch };
+  const { useFolders, ...rest } = aiConfig || {};
+  aiConfig = { base: '', key: '', model: '', folderColors: useFolders ?? true, ...rest, ...patch };
   aiSave = chrome.storage.local.set({ [O.AI_KEY]: aiConfig });
   return aiSave;
 }
@@ -1867,8 +1868,10 @@ async function organizeTabs(mode = 'merge', closeIds = [], { useModel = !!aiConf
   let resumeTimer;
   let closedTabs = [];
   try {
-    const base = O.normalizeBase(aiBaseInput.value.trim() || O.DEFAULT_BASE);
+    // 只按网站整理时不碰接口地址：地址填错了也不该挡住本地分组。
+    let base;
     if (useModel) {
+      base = O.normalizeBase(aiBaseInput.value.trim() || O.DEFAULT_BASE);
       const saving = aiSave;
       if (!(await requestAiPermission(base))) return;
       await saving;
@@ -1876,10 +1879,9 @@ async function organizeTabs(mode = 'merge', closeIds = [], { useModel = !!aiConf
 
     const locked = new Set(lockedGroupIds);
     const current = await chrome.tabs.query({ windowId: winId });
-    const { tabs, dropped } = O.capTabs(pickOrganizeTabs(current.filter((t) => !isSelf(t)), locked));
-    if (tabs.length < 3) return showStatus(tr('aiTooFew'), 'info', 3500);
-    if (dropped) showStatus(tr('aiTooMany', dropped, O.MAX_ORGANIZE_TABS), 'info', 5000);
-    // 提示出现以后标签可能关掉、跳转或挪出前 150 个，只关仍然参与且仍然重复的项。
+    const tabs = pickOrganizeTabs(current.filter((t) => !isSelf(t)), locked);
+    if (tabs.length < O.MIN_MODEL_GROUP) return showStatus(tr('aiTooFew'), 'info', 3500);
+    // 提示出现以后标签可能关掉或跳转，只关仍然参与且仍然重复的项。
     const confirmed = closeIds.length ? new Set(organizeDuplicates(tabs, mode).filter((id) => closeIds.includes(id))) : new Set();
     const orderBeforeClose = confirmed.size ? [...current].sort((a, b) => a.index - b.index).map((t) => t.id) : undefined;
     closedTabs = (await Promise.all(tabs.filter((t) => confirmed.has(t.id)).map(async ({ id, url, index, groupId }) => {
@@ -1911,7 +1913,8 @@ async function organizeTabs(mode = 'merge', closeIds = [], { useModel = !!aiConf
       lockedGroupIds: [...locked], closedTabs, orderBeforeClose, useModel });
     await refresh({ organizeResult: true }).catch((e) => console.warn('[side-pocket] 整理后读取标签失败', e));
     organizeMotion.showResult(tr('aiDone', result.groups, result.ungrouped, result.added));
-    if (!result.usedModel && !aiConfig.key && result.ungrouped) showStatus(tr('aiNoKeyHint'), 'info', 8000, { label: tr('aiGoSettings'), run: openAiSettings });
+    if (result.dropped) showStatus(tr('aiTooMany', result.dropped, O.MAX_ORGANIZE_TABS), 'info', 6000);
+    else if (!result.usedModel && !aiConfig.key && result.ungrouped) showStatus(tr('aiNoKeyHint'), 'info', 8000, { label: tr('aiGoSettings'), run: openAiSettings });
     else if (result.ungrouped * 2 > result.participating) showStatus(tr('aiManyLeft', result.ungrouped), 'info', 6000);
   } catch (e) {
     organizeMotion.showResult(tr('aiFailed', e.message), { failed: true, undo: closedTabs.length > 0 });
@@ -1936,8 +1939,8 @@ function startOrganize(mode, { useModel = !!aiConfig.key } = {}) {
   if (document.documentElement.classList.contains('booting')) return;
   setSettingsOpen(false);
   hideMenu();
-  const { tabs } = O.capTabs(pickOrganizeTabs(winTabs, lockedGroupIds));
-  if (tabs.length < 3) return showStatus(tr('aiTooFew'), 'info', 3500);
+  const tabs = pickOrganizeTabs(winTabs, lockedGroupIds);
+  if (tabs.length < O.MIN_MODEL_GROUP) return showStatus(tr('aiTooFew'), 'info', 3500);
   const duplicates = organizeDuplicates(tabs, mode);
   if (duplicates.length) return showStatus(tr('aiDuplicates', duplicates.length), 'info', 20000, [
     { label: tr('aiCloseDuplicates'), run: () => organizeTabs(mode, duplicates, { useModel }) },
@@ -2022,12 +2025,14 @@ function setupAiUi() {
     e.stopPropagation();
     if (organizing) return;
     setSettingsOpen(false);
-    const canUndo = await aiOp('aiCanUndo', { windowId: winId }).catch(() => false);
+    const undoState = await aiOp('aiCanUndo', { windowId: winId }).catch(() => 'none');
+    if (organizing) return; // 查询期间开始了整理
     showMenu(e.clientX, e.clientY, [
       { label: tr('organizeMerge'), run: () => startOrganize('merge') },
       { label: tr('organizeRebuild'), run: () => startOrganize('rebuild') },
       ...(aiConfig.key ? [{ label: tr('organizeBySite'), run: () => startOrganize('merge', { useModel: false }) }] : []),
-      ...(canUndo ? [{ label: tr('organizeUndoLast'), run: () => { organizeMotion.hideResult(); undoOrganize(); } }] : []),
+      ...(undoState === 'ok' ? [{ label: tr('organizeUndoLast'), run: () => { organizeMotion.hideResult(); undoOrganize(); } }] : []),
+      ...(undoState === 'stale' ? [{ label: tr('organizeUndoStale'), run: () => showStatus(tr('aiUndoStale'), 'warn', 4000) }] : []),
     ]);
   });
 }

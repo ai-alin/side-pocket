@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   MAX_ORGANIZE_TABS, MIN_SITE_GROUP, MIN_MODEL_GROUP, CATEGORIES, assignColors, buildRequest, chatTimeout, capTabs, findDuplicates,
-  groupBySite, joinBySite, normalizeBase, parseResult, pickTabs, siteName, siteOf,
+  groupBySite, isBannedName, joinBySite, normalizeBase, parseResult, pickTabs, reviewSiteGroups, siteName, siteOf,
 } from '../organize.js';
 
 const make = (urls, start = 0) => urls.map((url, i) => ({ id: start + i + 1, index: start + i, title: `t${i}`, url }));
@@ -22,6 +22,8 @@ test('网站识别：去 www、认两段后缀、特殊主机单独算，本地�
   assert.equal(siteOf('http://127.0.0.1:8000/'), '127.0.0.1');
   assert.equal(siteOf('file:///tmp/a.html'), 'file');
   assert.equal(siteOf('not a url'), '');
+  assert.equal(siteOf('https://github.com./x'), 'github.com'); // DNS 尾点
+  assert.equal(siteOf('https://WWW.Example.COM.CN./'), 'example.com.cn');
 });
 
 test('网站常用名：表内按语言取，特殊主机优先，表外用域名主体首字母大写', () => {
@@ -35,6 +37,8 @@ test('网站常用名：表内按语言取，特殊主机优先，表外用域�
   assert.equal(siteName('127.0.0.1'), '127.0.0.1');
   assert.equal(siteName('file', 'en'), 'Local files');
   assert.equal(siteName(''), '');
+  assert.equal(siteName('constructor'), 'Constructor'); // 不读原型链
+  assert.equal(siteName('mail.qq.com', 'en'), 'QQ Mail');
 });
 
 test('本地分组：同网站满 3 个成组并用常用名，不够的留作散标签，都按标签栏顺序', () => {
@@ -48,6 +52,17 @@ test('本地分组：同网站满 3 个成组并用常用名，不够的留作�
   assert.deepEqual(rest.map((t) => t.id), [2, 4, 6, 7, 8]);
   assert.deepEqual(groupBySite(make(['https://a.example/1', 'https://a.example/2']), { min: 2 }).groups[0].tabIds, [1, 2]);
   assert.deepEqual(groupBySite([]), { groups: [], rest: [] });
+});
+
+test('写入前复核本地组：成员关掉后不够数的解散，够数的只留还在的', () => {
+  const groups = [{ site: 'a.example', title: 'A', tabIds: [1, 2, 3] }, { site: 'b.example', title: 'B', tabIds: [4, 5, 6] }];
+  assert.deepEqual(reviewSiteGroups(groups, [1, 2, 3, 5, 6, 9]), [{ site: 'a.example', title: 'A', tabIds: [1, 2, 3] }]);
+  assert.deepEqual(reviewSiteGroups(groups, [1, 2, 3, 5, 6], { min: 2 }).map((g) => g.tabIds), [[1, 2, 3], [5, 6]]);
+});
+
+test('禁用名：全角、词内空格、大小写都认；正常名字不受影响', () => {
+  for (const bad of ['其他', ' 其 他 ', 'Ｏｔｈｅｒ', 'MISC', 'Un categorized', '杂\u200b项']) assert.ok(isBannedName(bad), bad);
+  for (const ok of ['其他工具', 'Others Inc', '文档', 'GitHub']) assert.ok(!isBannedName(ok), ok);
 });
 
 test('补进已有组：和组里多数成员同网站的散标签补进去，组里网站杂的不补', () => {
@@ -78,6 +93,7 @@ test('请求只带散标签的 id、标题、裁过的网址和网站，不带�
   assert.match(system, /找不到同伴的标签不要放进任何组/);
   assert.doesNotMatch(system, /文件夹|分成 \d+ 到 \d+ 组|尽量多的标签进组/);
   assert.match(system, /示例输入：.*\n示例输出：/);
+  assert.match(system, /补进已有组的项用 groupId 或 site 代替 title/);
   assert.deepEqual(JSON.parse(request.messages[1].content), {
     tabs: [
       { id: 1, title: '工作', url: 'https://example.test:8443/team', site: 'example.test' },
@@ -93,8 +109,8 @@ test('请求带本地组和已有组，各有说明', () => {
   const localGroups = [{ site: 'github.com', title: 'GitHub', tabIds: [1, 2, 3], extra: 'x' }];
   const existingGroups = [{ id: 8, title: '工作', color: 'cyan', tabIds: [4], collapsed: true }];
   const request = buildRequest({ tabs: [], localGroups, existingGroups, lang: 'zh', model: 'm' });
-  assert.match(request.messages[0].content, /localGroups 是已经按网站分好的组，成员不变，组名不改/);
-  assert.match(request.messages[0].content, /existingGroups 是用户自己建的组.*先看散标签能不能补进这些组/);
+  assert.match(request.messages[0].content, /localGroups 是已经按网站分好的组，成员不变，组名不改.*"site": 该组的 site/);
+  assert.match(request.messages[0].content, /existingGroups 是用户自己建的组.*"groupId": 该组的 id/);
   const data = JSON.parse(request.messages[1].content);
   assert.deepEqual(data.localGroups, [{ title: 'GitHub', site: 'github.com', tabIds: [1, 2, 3] }]);
   assert.deepEqual(data.existingGroups, [{ id: 8, title: '工作', color: 'cyan', tabIds: [4] }]);
@@ -107,6 +123,8 @@ test('结果解析：去围栏、清理组名、丢禁用名和编造的 id，�
     { title: '单个', color: 'pink', tabIds: [1, 1, 99] },
     { title: ' 其他 ', color: 'red', tabIds: [1, 2] },
     { title: 'Misc', tabIds: [1, 2] },
+    { title: '其 他', tabIds: [1, 2] },
+    { title: 'Ｏｔｈｅｒ', tabIds: [1, 2] },
     { title: ' 文档 ', color: 'red', tabIds: [1, 2, 2, 99] },
     { title: ` ${'📚'.repeat(25)} `, color: '未知', tabIds: [2, 4, 3, '5'] },
     { title: ' 日历 ', color: 'orange', tabIds: [6, 7] },
@@ -125,14 +143,15 @@ test('结果解析：去围栏、清理组名、丢禁用名和编造的 id，�
   }
 });
 
-test('结果解析：本地组原样保留并接收补入，同名已有组只收补入，顺序是本地组、已有组、新组', () => {
+test('结果解析：本地组按 site 接收补入，已有组按 groupId 接收补入，顺序是本地组、已有组、新组', () => {
   const localGroups = [{ site: 'github.com', title: 'GitHub', tabIds: [1, 2, 3] }];
   const existingGroups = [{ id: 8, title: ' Work ', color: 'cyan', tabIds: [4, 5] }];
   const raw = { groups: [
     { title: 'AI', color: 'purple', tabIds: [6, 7, 1] },
-    { title: 'github', color: 'grey', tabIds: [9] },
-    { title: ' wOrK ', color: 'pink', tabIds: [10, 4, 99] },
+    { site: 'github.com', tabIds: [9] },
+    { groupId: 8, title: '随便写的名字', color: 'pink', tabIds: [10, 4, 99] },
     { title: '单', color: 'grey', tabIds: [11] },
+    { groupId: 404, tabIds: [12] }, // 不存在的组：没有 title，什么都不做
   ] };
   assert.deepEqual(parseResult(JSON.stringify(raw), { validIds: [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12], existingGroups, localGroups }), {
     groups: [
@@ -141,6 +160,25 @@ test('结果解析：本地组原样保留并接收补入，同名已有组只�
       { title: 'AI', color: 'purple', tabIds: [6, 7] },
     ],
     ungrouped: [11, 12],
+  });
+});
+
+test('结果解析：只给 title 时按名字补入，名字能同时匹配多个组就不补、按新建处理；用户组叫 Other 也能收补入', () => {
+  const localGroups = [{ site: 'kimi.com', title: 'Kimi', tabIds: [1, 2, 3] }, { site: 'moonshot.cn', title: 'Kimi', tabIds: [4, 5, 6] }];
+  const existingGroups = [{ id: 8, title: 'Other', color: 'cyan', tabIds: [7] }, { id: 9, title: '工作', tabIds: [8] }, { id: 10, title: ' 工作 ', tabIds: [9] }];
+  const raw = { groups: [
+    { title: 'kimi', tabIds: [11, 12] },
+    { title: 'other', tabIds: [13] },
+    { title: '工作', tabIds: [14, 15] },
+  ] };
+  assert.deepEqual(parseResult(JSON.stringify(raw), { validIds: [11, 12, 13, 14, 15], existingGroups, localGroups }), {
+    groups: [
+      ...localGroups,
+      { title: 'Other', color: 'cyan', groupId: 8, tabIds: [13] },
+      { title: 'kimi', color: undefined, tabIds: [11, 12] },
+      { title: '工作', color: undefined, tabIds: [14, 15] },
+    ],
+    ungrouped: [],
   });
 });
 

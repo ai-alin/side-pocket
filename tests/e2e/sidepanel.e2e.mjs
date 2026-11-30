@@ -651,7 +651,17 @@ console.log('一键整理标签页');
   await panel.locator('#menu button').filter({ hasText: /^撤销上次整理$/ }).click();
   check('整理后手动移过标签：撤销失效并说明', !!(await until(async () => (await panel.locator('#status .status-text').textContent()) === '整理后标签被动过，不能撤销了', 4000)));
   await panel.locator('#organize').click({ button: 'right' });
-  check('失效后菜单里不再有撤销', JSON.stringify(await panel.locator('#menu button').allTextContents()) === '["整理（保留现有组）","重新整理全部"]');
+  check('失效后菜单里不再有撤销', JSON.stringify(await panel.locator('#menu button').allTextContents()) === '["整理（保留现有组）","重新整理全部"]', JSON.stringify(await panel.locator('#menu button').allTextContents()));
+  await panel.keyboard.press('Escape');
+  // 再整理一次，这次不点撤销，直接手动挪标签，看菜单会不会说明原因
+  await sw.evaluate(async ([ids, windowId]) => { const fresh = (await chrome.tabs.query({ windowId })).filter((t) => ids.includes(t.id) && t.groupId !== -1).map((t) => t.id); if (fresh.length) await chrome.tabs.ungroup(fresh); }, [Object.values(localTabs), panelWin]);
+  await sleep(300);
+  await panel.locator('#organize').click();
+  await until(async () => /^已分成 \d+ 组/.test(await statusText()), 8000);
+  await sw.evaluate(async (id) => { const t = await chrome.tabs.get(id); await chrome.tabs.move(id, { index: t.index === 0 ? 1 : 0 }); }, localTabs.solo); // 只重排，不改组
+  await sleep(300);
+  await panel.locator('#organize').click({ button: 'right' });
+  check('整理后手动重排：菜单里显示上次整理已不能撤销及原因', JSON.stringify(await panel.locator('#menu button').allTextContents()) === '["整理（保留现有组）","重新整理全部","上次整理已不能撤销（标签被动过）"]', JSON.stringify(await panel.locator('#menu button').allTextContents()));
   await panel.keyboard.press('Escape');
   await sw.evaluate(async ([ids, keep, windowId]) => {
     await chrome.tabs.remove(ids);
@@ -659,6 +669,7 @@ console.log('一键整理标签页');
     if (fresh.length) await chrome.tabs.ungroup(fresh);
   }, [Object.values(localTabs), groupsBefore, panelWin]);
   await ctx.unroute('http://solo.test/**');
+  await panel.evaluate(() => { document.querySelector('#organize-morph').hidden = true; document.querySelector('#status').hidden = true; });
   await sleep(400);
   await panel.locator('#open-settings').click();
   await aiKey.waitFor({ state: 'visible' });

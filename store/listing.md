@@ -25,7 +25,7 @@ Side Pocket 没有自建服务器，也没有广告或分析统计。开发者�
 
 可在设置中关闭本机网页清单共享。关闭会停止后续上传并触发清单删除；跨设备变化取决于 Chrome 同步，删除失败会重试。该开关不影响 Chrome 自身的书签同步和文件夹颜色同步。
 
-「一键整理」不填 API Key 时只在本机按网站分组。只有你填好 API Key 并点击整理时，没能按网站归组的标签标题和裁掉查询参数的网址才会直接发给你填的服务商，开发者不经手。API Key 只保存在本机。每次整理是向你的服务商发一次请求，费用由服务商向你收取。
+「一键整理」不填 API Key 时只在本机按网站分组。只有你填好 API Key 并点击整理、且有标签没能按网站归组时，这些标签的标题和裁掉查询参数的网址，连同已分好的组的组名和成员编号，才会直接发给你填的服务商，开发者不经手。API Key 只保存在本机。需要模型的整理每次向你的服务商发一次请求，费用由服务商向你收取。
 
 需要 Chrome 116 或更新版本。安装后点击扩展工具栏图标打开侧栏。默认快捷键为 Windows/Linux 的 Ctrl+Shift+Y 或 macOS 的 Command+Shift+Y，可在 Chrome 扩展快捷键设置中调整。
 
@@ -51,7 +51,7 @@ The Other computers feature is enabled by default. It writes the addresses and t
 
 You can turn off sharing this computer’s page list in Settings. This stops further uploads and triggers deletion of its shared list; changes on other devices depend on Chrome sync, and failed deletions are retried. This switch does not disable Chrome bookmark sync or folder-color sync.
 
-Without an API key, Organize tabs groups by site on this computer only. Only after you enter an API key and click Organize are the titles and addresses (query strings removed) of tabs that could not be grouped by site sent directly to the provider you chose; the developer never sees them. The key is stored on this computer only. Each organization is one request to your provider, billed by them.
+Without an API key, Organize tabs groups by site on this computer only. Only after you enter an API key and click Organize, and only if some tabs could not be grouped by site, are those tabs' titles and addresses (query strings removed), together with the names and member IDs of groups already formed, sent directly to the provider you chose; the developer never sees them. The key is stored on this computer only. Each organization that needs the model is one request to your provider, billed by them.
 
 Requires Chrome 116 or later. Click the extension’s toolbar icon to open the side panel. The default shortcut is Ctrl+Shift+Y on Windows/Linux or Command+Shift+Y on macOS. You can change it in Chrome’s extension shortcut settings.
 
@@ -96,7 +96,7 @@ No separate Side Pocket account or subscription is required. After installation,
 
 To test Other computers, install the same extension on two Chrome profiles on separate computers, using the same Google account with Chrome sync configured. Open an ordinary HTTP/HTTPS page on one computer and wait for its shared list to appear on the other. The feature excludes Incognito and Chrome internal pages and is subject to Chrome sync delays and quotas. Its sharing switch is in Settings. No developer-provided login credentials are needed.
 
-To test Organize tabs, open Settings, expand "AI settings" and enter any OpenAI-compatible API address, key and model of your own (for example https://api.openai.com/v1). Chrome will ask for permission to that origin. Click "Test connection" to see a reply, then open at least three ordinary web pages in this window and click the wand icon next to "This window"; the tabs are sorted into Chrome tab groups and an undo button appears. Without a key the wand groups tabs by site locally and makes no network request. The extension does not ship any key and the developer has no server.
+To test Organize tabs, open Settings, expand "AI settings" and enter any OpenAI-compatible API address, key and model of your own (for example https://api.openai.com/v1). Chrome will ask for permission to that origin. Click "Test connection" to see a reply, then open at least three ordinary web pages in this window and click the wand icon next to "This window"; the tabs are sorted into Chrome tab groups and an undo button appears. To verify the local path, open three pages from the same site without a key: they are grouped under the site's name and no request is made. To verify the model path, add a key and open two or three loose pages of one kind (for example two shopping sites): the model sorts them into a category group. The extension does not ship any key and the developer has no server.
 
 ## 尚未填写的外部信息
 
