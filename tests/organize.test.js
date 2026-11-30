@@ -2,53 +2,121 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MAX_ORGANIZE_TABS, buildRequest, chatTimeout, capTabs, findDuplicates, normalizeBase, parseResult, pickTabs } from '../organize.js';
+import {
+  MAX_ORGANIZE_TABS, MIN_SITE_GROUP, MIN_MODEL_GROUP, CATEGORIES, assignColors, buildRequest, chatTimeout, capTabs, findDuplicates,
+  groupBySite, joinBySite, normalizeBase, parseResult, pickTabs, siteName, siteOf,
+} from '../organize.js';
 
-test('请求只带标签 id、标题、裁过的网址和收藏文件夹名', () => {
+const make = (urls, start = 0) => urls.map((url, i) => ({ id: start + i + 1, index: start + i, title: `t${i}`, url }));
+
+test('网站识别：去 www、认两段后缀、特殊主机单独算，本地文件和 IP 直接用主机名', () => {
+  assert.equal(siteOf('https://www.github.com/a/b'), 'github.com');
+  assert.equal(siteOf('https://docs.github.com/'), 'github.com');
+  assert.equal(siteOf('https://www.icbc.com.cn/x'), 'icbc.com.cn');
+  assert.equal(siteOf('https://bbc.co.uk/'), 'bbc.co.uk');
+  assert.equal(siteOf('https://jalammar.github.io/post'), 'jalammar.github.io');
+  assert.equal(siteOf('https://mail.google.com/mail'), 'mail.google.com');
+  assert.equal(siteOf('https://scholar.google.com/'), 'scholar.google.com');
+  assert.equal(siteOf('https://www.google.com/search?q=1'), 'google.com');
+  assert.equal(siteOf('http://localhost:3000/'), 'localhost');
+  assert.equal(siteOf('http://127.0.0.1:8000/'), '127.0.0.1');
+  assert.equal(siteOf('file:///tmp/a.html'), 'file');
+  assert.equal(siteOf('not a url'), '');
+});
+
+test('网站常用名：表内按语言取，特殊主机优先，表外用域名主体首字母大写', () => {
+  assert.equal(siteName('github.com'), 'GitHub');
+  assert.equal(siteName('feishu.cn', 'zh'), '飞书');
+  assert.equal(siteName('feishu.cn', 'en'), 'Feishu');
+  assert.equal(siteName('mail.google.com'), 'Gmail');
+  assert.equal(siteName('google.com'), 'Google');
+  assert.equal(siteName('starmap.example'), 'Starmap');
+  assert.equal(siteName('jalammar.github.io'), 'Jalammar');
+  assert.equal(siteName('127.0.0.1'), '127.0.0.1');
+  assert.equal(siteName('file', 'en'), 'Local files');
+  assert.equal(siteName(''), '');
+});
+
+test('本地分组：同网站满 3 个成组并用常用名，不够的留作散标签，都按标签栏顺序', () => {
+  assert.equal(MIN_SITE_GROUP, 3);
+  const tabs = make([
+    'https://github.com/a', 'https://claude.ai/chat/1', 'https://www.github.com/b', 'https://feishu.cn/docs/1',
+    'https://docs.github.com/c', 'https://claude.ai/chat/2', 'https://mail.google.com/', 'https://www.google.com/search',
+  ]).reverse(); // 乱序输入
+  const { groups, rest } = groupBySite(tabs);
+  assert.deepEqual(groups, [{ site: 'github.com', title: 'GitHub', tabIds: [1, 3, 5] }]);
+  assert.deepEqual(rest.map((t) => t.id), [2, 4, 6, 7, 8]);
+  assert.deepEqual(groupBySite(make(['https://a.example/1', 'https://a.example/2']), { min: 2 }).groups[0].tabIds, [1, 2]);
+  assert.deepEqual(groupBySite([]), { groups: [], rest: [] });
+});
+
+test('补进已有组：和组里多数成员同网站的散标签补进去，组里网站杂的不补', () => {
+  const existing = [
+    { id: 8, title: '工作', urls: ['https://feishu.cn/a', 'https://feishu.cn/b', 'https://notion.so/x'] },
+    { id: 9, title: '杂', urls: ['https://a.example/', 'https://b.example/'] },
+  ];
+  const tabs = make(['https://www.feishu.cn/c', 'https://a.example/2', 'https://zhihu.com/']);
+  const { joined, rest } = joinBySite(tabs, existing);
+  assert.deepEqual(joined, [{ groupId: 8, tabIds: [1] }]);
+  assert.deepEqual(rest.map((t) => t.id), [2, 3]);
+});
+
+test('请求只带散标签的 id、标题、裁过的网址和网站，不带收藏文件夹；提示词按词表、禁其他、不猜任务', () => {
   const tabs = [
     { id: 1, title: '工作', url: 'https://user:pass@example.test:8443/team?secret=1#private', index: 3, groupId: 8 },
     { id: 2, title: '本地文件', url: 'file:///tmp/work.html?secret=2#private', pinned: false },
   ];
-  const folders = [{ title: '文件夹', color: 'red' }];
-  const request = buildRequest({ tabs, folders, lang: 'zh', model: 'test-model' });
+  const request = buildRequest({ tabs, lang: 'zh', model: 'test-model' });
   assert.equal(request.model, 'test-model');
   assert.equal(request.temperature, 0.2);
   assert.deepEqual(request.response_format, { type: 'json_object' });
-  assert.equal(request.messages.length, 2);
-  assert.equal(request.messages[0].role, 'system');
   const system = request.messages[0].content;
-  assert.match(system, /中文.*2 到 6 个字/);
-  assert.match(system, /让尽量多的标签进组/);
-  assert.match(system, /没有信息量的名字：「其他」/);
-  assert.match(system, /以下是示例，真实数据在用户消息里/);
+  assert.match(system, /不要猜测标签之间是不是同一个项目或任务/);
+  assert.match(system, /同一个 site 的标签放在一起/);
+  assert.match(system, new RegExp(CATEGORIES.map((c) => c.zh).join('、')));
+  assert.match(system, /不要新建这类名字的组：其他/);
+  assert.match(system, /找不到同伴的标签不要放进任何组/);
+  assert.doesNotMatch(system, /文件夹|分成 \d+ 到 \d+ 组|尽量多的标签进组/);
   assert.match(system, /示例输入：.*\n示例输出：/);
-  assert.equal(request.messages[1].role, 'user');
   assert.deepEqual(JSON.parse(request.messages[1].content), {
     tabs: [
-      { id: 1, title: '工作', url: 'https://example.test:8443/team' },
-      { id: 2, title: '本地文件', url: 'file:///tmp/work.html' },
+      { id: 1, title: '工作', url: 'https://example.test:8443/team', site: 'example.test' },
+      { id: 2, title: '本地文件', url: 'file:///tmp/work.html', site: 'file' },
     ],
-    folders: ['文件夹'],
   });
-  assert.match(buildRequest({ tabs, folders, lang: 'en', model: 'test-model' }).messages[0].content, /英文.*1 到 3 个词/);
+  const en = buildRequest({ tabs, lang: 'en', model: 'm' }).messages[0].content;
+  assert.match(en, new RegExp(CATEGORIES.map((c) => c.en).join(', ')));
+  assert.match(en, /Use English category names/);
 });
 
-test('结果去围栏、清理组名和成员，有效组才占用标签 id', () => {
+test('请求带本地组和已有组，各有说明', () => {
+  const localGroups = [{ site: 'github.com', title: 'GitHub', tabIds: [1, 2, 3], extra: 'x' }];
+  const existingGroups = [{ id: 8, title: '工作', color: 'cyan', tabIds: [4], collapsed: true }];
+  const request = buildRequest({ tabs: [], localGroups, existingGroups, lang: 'zh', model: 'm' });
+  assert.match(request.messages[0].content, /localGroups 是已经按网站分好的组，成员不变，组名不改/);
+  assert.match(request.messages[0].content, /existingGroups 是用户自己建的组.*先看散标签能不能补进这些组/);
+  const data = JSON.parse(request.messages[1].content);
+  assert.deepEqual(data.localGroups, [{ title: 'GitHub', site: 'github.com', tabIds: [1, 2, 3] }]);
+  assert.deepEqual(data.existingGroups, [{ id: 8, title: '工作', color: 'cyan', tabIds: [4] }]);
+  assert.ok(!('localGroups' in JSON.parse(buildRequest({ tabs: [], lang: 'zh', model: 'm' }).messages[1].content)));
+});
+
+test('结果解析：去围栏、清理组名、丢禁用名和编造的 id，新组至少 2 个，散的留在组外', () => {
+  assert.equal(MIN_MODEL_GROUP, 2);
   const data = { groups: [
     { title: '单个', color: 'pink', tabIds: [1, 1, 99] },
-    { title: ' Work ', color: 'red', tabIds: [1, 2, 2, 99] },
+    { title: ' 其他 ', color: 'red', tabIds: [1, 2] },
+    { title: 'Misc', tabIds: [1, 2] },
+    { title: ' 文档 ', color: 'red', tabIds: [1, 2, 2, 99] },
     { title: ` ${'📚'.repeat(25)} `, color: '未知', tabIds: [2, 4, 3, '5'] },
     { title: ' 日历 ', color: 'orange', tabIds: [6, 7] },
     { title: ' ', tabIds: [5, 8] },
     null,
   ] };
-  const result = parseResult(`\n\`\`\`json\n${JSON.stringify(data)}\n\`\`\`\n`, {
-    validIds: new Set([1, 2, 3, 4, 5, 6, 7, 8]),
-    folders: [{ title: ' work ', color: 'green' }, { title: '日历' }],
-  });
+  const result = parseResult(`\n\`\`\`json\n${JSON.stringify(data)}\n\`\`\`\n`, { validIds: new Set([1, 2, 3, 4, 5, 6, 7, 8]) });
   assert.deepEqual(result, { groups: [
-    { title: 'Work', color: 'green', tabIds: [1, 2] },
-    { title: '📚'.repeat(24), color: 'red', tabIds: [4, 3] },
+    { title: '文档', color: 'red', tabIds: [1, 2] },
+    { title: '📚'.repeat(24), color: undefined, tabIds: [4, 3] },
     { title: '日历', color: 'orange', tabIds: [6, 7] },
   ], ungrouped: [5, 8] });
   assert.deepEqual(parseResult('{"groups":[]}', { validIds: [1, 2] }), { groups: [], ungrouped: [1, 2] });
@@ -57,44 +125,51 @@ test('结果去围栏、清理组名和成员，有效组才占用标签 id', ()
   }
 });
 
-test('组名折成一行，清掉控制字符，收藏和已有组也按干净的名字匹配', () => {
+test('结果解析：本地组原样保留并接收补入，同名已有组只收补入，顺序是本地组、已有组、新组', () => {
+  const localGroups = [{ site: 'github.com', title: 'GitHub', tabIds: [1, 2, 3] }];
+  const existingGroups = [{ id: 8, title: ' Work ', color: 'cyan', tabIds: [4, 5] }];
+  const raw = { groups: [
+    { title: 'AI', color: 'purple', tabIds: [6, 7, 1] },
+    { title: 'github', color: 'grey', tabIds: [9] },
+    { title: ' wOrK ', color: 'pink', tabIds: [10, 4, 99] },
+    { title: '单', color: 'grey', tabIds: [11] },
+  ] };
+  assert.deepEqual(parseResult(JSON.stringify(raw), { validIds: [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12], existingGroups, localGroups }), {
+    groups: [
+      { site: 'github.com', title: 'GitHub', tabIds: [1, 2, 3, 9] },
+      { title: ' Work ', color: 'cyan', groupId: 8, tabIds: [10] },
+      { title: 'AI', color: 'purple', tabIds: [6, 7] },
+    ],
+    ungrouped: [11, 12],
+  });
+});
+
+test('组名折成一行，清掉控制字符，已有组按干净的名字匹配', () => {
   const groups = [
     { title: '​\u0000', tabIds: [1, 2] },
-    { title: ' 阅﻿读\n​\t 清\u0000单 ', color: 'pink', tabIds: [1, 2] },
+    { title: ' 阅﻿读\n​\t 清\u0000单 ', color: 'pink', tabIds: [1, 2] },
     { title: ' 工​作\n', tabIds: [3] },
   ];
-  const folders = [{ title: '阅读\t清单', color: 'green' }];
   const existingGroups = [{ id: 8, title: '工作', color: 'cyan', tabIds: [4] }];
-  assert.deepEqual(parseResult(JSON.stringify({ groups }), { validIds: [1, 2, 3, 4], folders, existingGroups }), {
+  assert.deepEqual(parseResult(JSON.stringify({ groups }), { validIds: [1, 2, 3, 4], existingGroups }), {
     groups: [
-      { title: '阅读 清单', color: 'green', tabIds: [1, 2] },
       { title: '工作', color: 'cyan', groupId: 8, tabIds: [3] },
+      { title: '阅读 清单', color: 'pink', tabIds: [1, 2] },
     ],
     ungrouped: [],
   });
 });
 
-test('增量整理把已有组的原名、颜色和成员发给模型', () => {
-  const existingGroups = [{ id: 8, title: '工作', color: 'cyan', tabIds: [1, 2], collapsed: true }];
-  const request = buildRequest({ tabs: [], existingGroups, lang: 'zh', model: 'test-model' });
-  assert.match(request.messages[0].content, /能补进已有组的标签尽量补进去.*不要改组名/);
-  assert.deepEqual(JSON.parse(request.messages[1].content).existingGroups, [{ id: 8, title: '工作', color: 'cyan', tabIds: [1, 2] }]);
-});
-
-test('增量整理同名组可补一个标签，不同名建新组，旧成员留在原组', () => {
-  const existingGroups = [{ id: 8, title: ' Work ', color: 'cyan', tabIds: [1, 2] }];
-  const raw = { groups: [
-    { title: 'Home', color: 'pink', tabIds: [1, 4, 5] },
-    { title: ' wOrK  ', color: 'pink', tabIds: [2, 3, 4, 99] },
-    { title: 'Single', color: 'grey', tabIds: [1, 6] },
-  ] };
-  assert.deepEqual(parseResult(JSON.stringify(raw), { validIds: [1, 2, 3, 4, 5, 6], existingGroups }), {
-    groups: [
-      { title: 'Home', color: 'pink', tabIds: [4, 5] },
-      { title: ' Work ', color: 'cyan', groupId: 8, tabIds: [3] },
-    ],
-    ungrouped: [6],
-  });
+test('配色：同名收藏文件夹的颜色优先，模型给的合法颜色其次，其余轮着用；已有组不动', () => {
+  const groups = [
+    { title: 'Work', tabIds: [1] },
+    { title: 'AI', color: 'purple', tabIds: [2] },
+    { title: 'x', tabIds: [3] },
+    { title: 'y', color: 'bogus', tabIds: [4] },
+    { title: 'old', color: 'cyan', groupId: 8, tabIds: [5] },
+  ];
+  const folders = [{ title: ' work ', color: 'green' }, { title: 'AI', color: 'bogus' }];
+  assert.deepEqual(assignColors(groups, folders).map((g) => g.color), ['green', 'purple', 'grey', 'blue', 'cyan']);
 });
 
 test('重复标签按完整网址查找，忽略片段，保留下标最小的标签', () => {
@@ -135,14 +210,6 @@ test('接口地址补协议、去尾斜杠，只允许本机用 HTTP', () => {
   assert.throws(() => normalizeBase('http://api.example.test/v1'), /HTTPS/);
   assert.throws(() => normalizeBase('http://localhost.example.test/v1'), /HTTPS/);
   assert.throws(() => normalizeBase('https://*.example.test/v1'), /有效的接口地址/);
-});
-
-test('组数参考随标签数走：少的时候 3 到 6 组，150 个时 8 到 19 组', () => {
-  const make = (n) => Array.from({ length: n }, (_, i) => ({ id: i + 1, title: `t${i}`, url: `https://a.example/${i}` }));
-  const prompt = (n) => buildRequest({ tabs: make(n), lang: 'zh', model: 'm' }).messages[0].content;
-  assert.match(prompt(5), /这次有 5 个标签，一般分成 3 到 6 组/);
-  assert.match(prompt(40), /这次有 40 个标签，一般分成 3 到 6 组/);
-  assert.match(prompt(150), /这次有 150 个标签，一般分成 8 到 19 组/);
 });
 
 test('超时按标签数放宽：60 秒起，每个标签 0.3 秒，120 秒封顶', () => {

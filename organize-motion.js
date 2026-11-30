@@ -91,7 +91,7 @@ function showResult(text, { failed = false, undo = !failed, tone = failed ? 'war
   P.t = 0;
   A.t = W.t = G.t = D.t = 1;
   markTimer = after(0.15, () => { K.t = 1; });
-  holdTimer = after(failed ? 8 : 10, () => {
+  holdTimer = after(failed ? 8 : 15, () => {
     done.inert = true;
     D.t = G.t = K.t = W.t = 0;
     leaveTimer = after(0.25, () => {

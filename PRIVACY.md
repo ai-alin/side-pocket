@@ -16,7 +16,7 @@ Side Pocket reads tab information and the bookmarks it manages, and uses Chrome 
 | Folder colors, stored together with the names of the folders they belong to | Chrome sync storage | Same as above |
 | A copy of the list that was last uploaded (addresses and titles), used to avoid uploading the same thing twice | This computer (`chrome.storage.local`) | This computer only |
 | Collapsed folders and sections, font, text size, language, the last folder you saved to | This computer (`chrome.storage.local`) | This computer only |
-| API address, key, model and whether to use saved folders | This computer (`chrome.storage.local`) | Stored only on this computer. The key authenticates requests to your chosen provider |
+| API address, key, model and whether to reuse saved-folder colors | This computer (`chrome.storage.local`) | Stored only on this computer. The key authenticates requests to your chosen provider |
 
 ## Sharing your open pages with your other computers
 
@@ -44,11 +44,11 @@ This switch only controls the list of open pages. It does not change Chrome's ow
 
 ## Organize tabs (optional, requires your own API key)
 
-This feature makes no network requests by default. After you enter an API key and click Organize tabs, Side Pocket sends the eligible tabs' IDs, titles and addresses from this window directly to the OpenAI-compatible API address you entered. It strips query strings and fragments from addresses. If you enable the saved-folder option, it also sends folder names and matches their colors locally.
+Without an API key, Organize tabs groups tabs by site entirely on this computer and makes no network requests. After you enter an API key and click Organize tabs, Side Pocket first groups tabs by site locally, then sends only the remaining ungrouped tabs' IDs, titles, addresses and site names from this window directly to the OpenAI-compatible API address you entered. It strips query strings and fragments from addresses. Saved folder names are never sent; they are only used on this computer to pick a color for a group with the same name.
 
 The connection test sends a short test message with your configured model and key. The developer does not receive these requests or their results. Your key is stored in `chrome.storage.local` and is never synced. Undo information, which contains tab IDs, order and group details, is kept in Chrome's session storage.
 
-Each organization and each connection test is one request to your provider, billed by them to your account under their terms. Side Pocket sends at most 150 tabs per organization. The provider's reply, including any error text, is shown in the side panel and not stored. You can undo an organization for ten seconds afterwards, and only within the current browser session: closing Chrome discards the undo information. If you chose to close duplicate tabs before organizing, undo reopens them.
+Each organization and each connection test is one request to your provider, billed by them to your account under their terms. Side Pocket sends at most 150 tabs per organization. The provider's reply, including any error text, is shown in the side panel and not stored. You can undo an organization until the next one, as long as the affected tabs have not been closed or moved by hand since, and only within the current browser session: closing Chrome discards the undo information. If you chose to close duplicate tabs before organizing, undo reopens them.
 
 The `optional_host_permissions` declaration lets you choose an API provider. Side Pocket asks Chrome for access to the specific address's origin when you save the address, test the connection or organize tabs. HTTPS is required except for HTTP services on `localhost` and `127.0.0.1`.
 
@@ -97,7 +97,7 @@ Side Pocket 没有自己的服务器。开发者收不到、看不到、也不�
 | 文件夹颜色，和它所属文件夹的名字存在一起 | Chrome 同步存储 | 同上 |
 | 上次上传的那份清单的副本（网址和标题），用来避免重复上传 | 本机（`chrome.storage.local`） | 只在本机 |
 | 文件夹和区块的折叠状态、字体、字号、语言、上次收藏到的文件夹 | 本机（`chrome.storage.local`） | 只在本机 |
-| 整理标签的接口地址、API Key、模型和是否参考收藏文件夹 | 本机（`chrome.storage.local`） | 只保存在本机。API Key 用来向你选的服务商验证身份 |
+| 整理标签的接口地址、API Key、模型和是否沿用收藏文件夹的颜色 | 本机（`chrome.storage.local`） | 只保存在本机。API Key 用来向你选的服务商验证身份 |
 
 ## 把开着的网页共享给你的其他电脑
 
@@ -125,11 +125,11 @@ Side Pocket 没有自己的服务器。开发者收不到、看不到、也不�
 
 ## 整理标签页（可选，需要你自己的 API key）
 
-这个功能默认不联网。填好 API Key 并点击整理后，Side Pocket 才会把这个窗口里参与整理的标签 ID、标题和网址直接发给你填的 OpenAI 兼容接口。网址会裁掉查询参数和片段。勾选参考收藏时也会发送收藏文件夹名，颜色在本机匹配。
+没填 API Key 时，整理只在本机按网站分组，不联网。填好 API Key 并点击整理后，Side Pocket 先在本机按网站分组，再把这个窗口里剩下没归组的标签 ID、标题、网址和所属网站直接发给你填的 OpenAI 兼容接口。网址会裁掉查询参数和片段。收藏文件夹名不发送，只在本机用来给同名的组配色。
 
 测试连接只用设置里的模型和 API Key 发一条简短的测试消息。开发者不经手请求和结果。API Key 存在本机的 `chrome.storage.local` 里，不会同步。撤销需要的标签 ID、顺序和组信息暂存在 Chrome 的会话存储里。
 
-每次整理和每次测试连接都是向你的服务商发一次请求，费用由服务商按它的规则记在你的账户上。一次整理最多发 150 个标签。服务商返回的内容（包括报错原文）会显示在侧栏里，不保存。整理后 10 秒内可以撤销，而且只在这次浏览器会话里有效，关掉 Chrome 撤销信息就没了。如果整理前你选了关掉重复标签，撤销时会把它们重新打开。
+每次整理和每次测试连接都是向你的服务商发一次请求，费用由服务商按它的规则记在你的账户上。一次整理最多发 150 个标签。服务商返回的内容（包括报错原文）会显示在侧栏里，不保存。整理后到下一次整理之前都可以撤销，前提是这些标签没被手动关掉或移组；而且只在这次浏览器会话里有效，关掉 Chrome 撤销信息就没了。如果整理前你选了关掉重复标签，撤销时会把它们重新打开。
 
 `optional_host_permissions` 让你可以选自己的服务商。保存接口地址、测试连接或整理标签时，Side Pocket 只向 Chrome 申请访问该地址所在的来源。接口地址须用 HTTPS，本机的 `localhost` 和 `127.0.0.1` 可以用 HTTP。
 

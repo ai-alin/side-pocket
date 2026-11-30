@@ -33,6 +33,7 @@ const page = (r) => r.fulfill({ contentType: 'text/html', body: `<!doctype html>
 const route = async (c) => {
   await c.route('http://site.test/**', page);
   await c.route('http://other.test/**', page);
+  await c.route(/^http:\/\/org-[a-z-]+\.test\//, page);
 };
 await route(ctx);
 
@@ -600,6 +601,14 @@ await panel.evaluate(() => (document.querySelector('#status').hidden = true));
 
 console.log('一键整理标签页');
 {
+  await sw.evaluate(() => chrome.storage.local.remove('ai.config')); // 上一轮中途失败时可能残留
+  // 前面的测试在这个窗口留了好几个 site.test 页面。本地层会把同网站的聚成组，这里把它们挪到各自不同的域名，让后面的断言只看模型路径。
+  await ctx.route(/^http:\/\/pre-\d+\.test\//, page);
+  await sw.evaluate(async (windowId) => {
+    const tabs = (await chrome.tabs.query({ windowId })).filter((t) => /^http:\/\/site\.test\//.test(t.url || '') && !t.pinned);
+    await Promise.all(tabs.map((t, i) => chrome.tabs.update(t.id, { url: `http://pre-${i}.test/` })));
+  }, panelWin);
+  await sleep(800);
   const aiFold = panel.locator('#ai-fold');
   const aiKey = panel.locator('#ai-key');
   const savedFold = () => panel.evaluate(async () => (await chrome.storage.local.get('ui.aiFold'))['ui.aiFold']);
@@ -616,10 +625,43 @@ console.log('一键整理标签页');
   await panel.locator('#open-settings').click();
   check('重新打开侧栏：AI 配置仍是折叠的', await aiKey.isHidden() && await aiFold.getAttribute('aria-expanded') === 'false');
   await panel.locator('#sync-state').click();
+  const localTabs = await sw.evaluate(async (windowId) => {
+    const add = async (url) => (await chrome.tabs.create({ windowId, url, active: false })).id;
+    return { a: await add('http://other.test/local-a'), b: await add('http://other.test/local-b'), c: await add('http://other.test/local-c'), solo: await add('http://solo.test/one') };
+  }, panelWin);
+  await ctx.route('http://solo.test/**', page);
+  const groupsBefore = await sw.evaluate(async (windowId) => (await chrome.tabGroups.query({ windowId })).map((g) => g.id), panelWin);
+  await until(() => sw.evaluate(async (ids) => (await Promise.all(ids.map((id) => chrome.tabs.get(id)))).every((t) => t.status === 'complete' && /^http/.test(t.url)), Object.values(localTabs)), 8000);
+  await sleep(500);
   await panel.locator('#organize').click();
-  check('还没填 Key 时提示去设置，窗口区没有折叠', (await statusText()) === '还没填 API key' && (await panel.locator('#window-section .sec-head').getAttribute('aria-expanded')) === 'true');
+  const localDone = await until(async () => /^已分成 \d+ 组/.test(await statusText()), 8000);
+  const localLayout = await sw.evaluate(async (windowId) => {
+    const groups = Object.fromEntries((await chrome.tabGroups.query({ windowId })).map((g) => [g.id, g.title]));
+    return Object.fromEntries((await chrome.tabs.query({ windowId })).map((t) => [t.id, groups[t.groupId] ?? null]));
+  }, panelWin);
+  check('没填 Key：不联网，按网站分组，同网站满 3 个成组并用网站名，孤立的留在组外', !!localDone && localLayout[localTabs.a] === 'Other' && localLayout[localTabs.b] === 'Other' && localLayout[localTabs.c] === 'Other' && localLayout[localTabs.solo] === null, JSON.stringify([await statusText(), localLayout]));
+  check('没填 Key 时底部提示填 Key 能归类零散标签', !!(await until(async () => (await panel.locator('#status .status-text').textContent()) === '没填 API Key，只按网站分了组。填 Key 后能把零散的标签也归类', 3000)));
   await panel.locator('#status button', { hasText: '去设置' }).click();
-  check('去设置：显示 AI 配置，自动展开并聚焦 API Key，默认参考收藏', (await aiFold.locator('[data-i18n="aiSettings"]').textContent()) === 'AI 配置' && await aiFold.getAttribute('aria-expanded') === 'true' && (await aiKey.evaluate((e) => e === document.activeElement && e.type === 'password')) && (await panel.locator('#ai-use-folders').isChecked()));
+  check('去设置：显示 AI 配置，自动展开并聚焦 API Key，默认沿用收藏颜色', (await aiFold.locator('[data-i18n="aiSettings"]').textContent()) === 'AI 配置' && await aiFold.getAttribute('aria-expanded') === 'true' && (await aiKey.evaluate((e) => e === document.activeElement && e.type === 'password')) && (await panel.locator('#ai-folder-colors').isChecked()));
+  await panel.locator('#sync-state').click();
+  await panel.locator('#organize').click({ button: 'right' });
+  check('右键菜单：没填 Key 时有「撤销上次整理」，没有「按网站整理」', JSON.stringify(await panel.locator('#menu button').allTextContents()) === '["整理（保留现有组）","重新整理全部","撤销上次整理"]', JSON.stringify(await panel.locator('#menu button').allTextContents()));
+  await sw.evaluate((id) => chrome.tabs.ungroup(id), localTabs.a); // 手动动过标签
+  await sleep(300);
+  await panel.locator('#menu button').filter({ hasText: /^撤销上次整理$/ }).click();
+  check('整理后手动移过标签：撤销失效并说明', !!(await until(async () => (await panel.locator('#status .status-text').textContent()) === '整理后标签被动过，不能撤销了', 4000)));
+  await panel.locator('#organize').click({ button: 'right' });
+  check('失效后菜单里不再有撤销', JSON.stringify(await panel.locator('#menu button').allTextContents()) === '["整理（保留现有组）","重新整理全部"]');
+  await panel.keyboard.press('Escape');
+  await sw.evaluate(async ([ids, keep, windowId]) => {
+    await chrome.tabs.remove(ids);
+    const fresh = (await chrome.tabs.query({ windowId })).filter((t) => t.groupId !== -1 && !keep.includes(t.groupId)).map((t) => t.id);
+    if (fresh.length) await chrome.tabs.ungroup(fresh);
+  }, [Object.values(localTabs), groupsBefore, panelWin]);
+  await ctx.unroute('http://solo.test/**');
+  await sleep(400);
+  await panel.locator('#open-settings').click();
+  await aiKey.waitFor({ state: 'visible' });
 
   // 无头 Chromium 的原生授权弹窗无法用 Playwright 点击。只替换授权结果，后台 fetch 仍走真实网络栈再由 ctx.route 拦截。
   await panel.evaluate(() => {
@@ -640,17 +682,17 @@ console.log('一键整理标签页');
   }, originPattern);
   const addTabs = await sw.evaluate(async (windowId) => {
     const add = async (url, pinned = false) => (await chrome.tabs.create({ windowId, url, active: false, pinned })).id;
-    const pinned = await add('http://site.test/org-pinned', true);
-    const a = await add('http://site.test/org-a?private=yes#part');
+    const pinned = await add('http://org-pinned.test/', true);
+    const a = await add('http://org-a.test/?private=yes#part');
     const ignored = await add('chrome://version/');
-    const b = await add('http://site.test/org-b');
-    const c = await add('http://site.test/org-c');
-    const d = await add('http://site.test/org-d');
-    const dup = await add('http://site.test/org-a?private=yes#duplicate');
-    const e = await add('http://site.test/org-e');
-    const f = await add('http://site.test/org-f');
-    const lockA = await add('http://site.test/org-lock-a');
-    const lockB = await add('http://site.test/org-lock-b');
+    const b = await add('http://org-b.test/');
+    const c = await add('http://org-c.test/');
+    const d = await add('http://org-d.test/');
+    const dup = await add('http://org-a.test/?private=yes#duplicate');
+    const e = await add('http://org-e.test/');
+    const f = await add('http://org-f.test/');
+    const lockA = await add('http://org-lock-a.test/');
+    const lockB = await add('http://org-lock-b.test/');
     const group = async (tabIds, title, color, collapsed) => {
       const groupId = await chrome.tabs.group({ tabIds, createProperties: { windowId } });
       await chrome.tabGroups.update(groupId, { title, color, collapsed });
@@ -666,7 +708,7 @@ console.log('一键整理标签页');
     const groups = new Map((await chrome.tabGroups.query({ windowId })).map(({ id, title, color, collapsed }) => [id, { title, color, collapsed }]));
     return (await chrome.tabs.query({ windowId })).sort((a, b) => a.index - b.index).map(({ id, groupId }) => ({ id, group: groups.get(groupId) || null }));
   }, panelWin);
-  const duplicateUrl = 'http://site.test/org-a?private=yes#duplicate';
+  const duplicateUrl = 'http://org-a.test/?private=yes#duplicate';
   const findTabByUrl = (url) => sw.evaluate(async ([windowId, url]) => (await chrome.tabs.query({ windowId }))
     .find((t) => (t.pendingUrl || t.url) === url), [panelWin, url]);
   const findDuplicate = () => findTabByUrl(duplicateUrl);
@@ -707,7 +749,8 @@ console.log('一键整理标签页');
   await panel.locator('#ai-key').press('Enter');
   await panel.locator('#ai-model').fill('test-model');
   await panel.locator('#ai-model').press('Enter');
-  check('设置在本机以规范化地址保存', JSON.stringify(await sw.evaluate(async () => (await chrome.storage.local.get('ai.config'))['ai.config'])) === JSON.stringify({ base: 'https://api.example.test/v1', key: 'test-key', model: 'test-model', useFolders: true }));
+  const savedAi = await sw.evaluate(async () => (await chrome.storage.local.get('ai.config'))['ai.config']);
+  check('设置在本机以规范化地址保存', savedAi?.base === 'https://api.example.test/v1' && savedAi.key === 'test-key' && savedAi.model === 'test-model' && savedAi.folderColors === true && Object.keys(savedAi).length === 4, JSON.stringify(savedAi));
 
   await panel.evaluate(() => { window.aiGrant = true; });
   const test = panel.locator('#ai-test');
@@ -749,7 +792,7 @@ console.log('一键整理标签页');
     await panel.locator('#menu button').filter({ hasText: /^重新整理全部$/ }).click();
   };
   await panel.locator('#organize').click({ button: 'right' });
-  check('魔棒右键菜单提供增量整理和重新整理全部', JSON.stringify(await panel.locator('#menu button').allTextContents()) === '["整理（保留现有组）","重新整理全部"]');
+  check('魔棒右键菜单提供增量整理、重新整理全部和按网站整理', JSON.stringify(await panel.locator('#menu button').allTextContents()) === '["整理（保留现有组）","重新整理全部","按网站整理（不用 AI）"]', JSON.stringify(await panel.locator('#menu button').allTextContents()));
   await panel.keyboard.press('Escape');
   await rebuild();
   const actions = panel.locator('#status .status-act');
@@ -772,10 +815,10 @@ console.log('一键整理标签页');
   } finally {
     release();
   }
-  const done = await until(async () => /^已分成 2 组（1 组按你的收藏文件夹）/.test(await statusText()) && await undo.isVisible(), 8000);
-  check('整理完成后 10 秒内药丸可见，并有撤销按钮', !!done && await morph.isVisible());
+  const done = await until(async () => /^已分成 2 组/.test(await statusText()) && await undo.isVisible(), 8000);
+  check('整理完成后药丸可见，并有撤销按钮', !!done && await morph.isVisible());
   const sent = requests[2]?.body.messages[1] && JSON.parse(requests[2].body.messages[1].content);
-  check('模型只收到参与标签和收藏文件夹名，网址裁掉查询与片段', !!sent && sent.folders.includes('工作') && sent.tabs.find((t) => t.id === addTabs.a)?.url === 'http://site.test/org-a' && sent.tabs.every((t) => ![addTabs.pinned, addTabs.ignored, addTabs.dup].includes(t.id) && !t.url.startsWith('chrome')));
+  check('模型只收到散标签的 id、标题、裁过的网址和网站，不带收藏文件夹名', !!sent && !('folders' in sent) && sent.tabs.find((t) => t.id === addTabs.a)?.url === 'http://org-a.test/' && sent.tabs.find((t) => t.id === addTabs.a)?.site === 'org-a.test' && sent.tabs.every((t) => ![addTabs.pinned, addTabs.ignored, addTabs.dup].includes(t.id) && !t.url.startsWith('chrome')), JSON.stringify(sent));
   const afterOrganize = await nativeLayout();
   const resultTabs = afterOrganize.filter((t) => t.group?.title === '工作');
   check('整理写进 Chrome 原生组并采用收藏颜色，原组的 Chrome 页面留在原组', !!done && resultTabs.length === 2 && resultTabs.every((t) => [addTabs.a, addTabs.b].includes(t.id) && t.group.color === 'green') && afterOrganize.find((t) => t.id === addTabs.ignored).group?.title === '保留组' && (await chromeTabs()).every((id) => Number(id) !== addTabs.dup), JSON.stringify([await statusText(), afterOrganize]));
@@ -853,7 +896,7 @@ console.log('一键整理标签页');
     await chrome.tabs.move(id, { index: (await chrome.tabs.get(before)).index });
     return id;
   }, [panelWin, duplicateUrl, addTabs.mixed, addTabs.b]);
-  const soloUrl = 'http://site.test/org-f#solo-duplicate';
+  const soloUrl = 'http://org-f.test/#solo-duplicate';
   const soloId = await sw.evaluate(async ([windowId, url]) => {
     const { id } = await chrome.tabs.create({ windowId, url, active: false });
     await chrome.tabs.group({ tabIds: id, createProperties: { windowId } });

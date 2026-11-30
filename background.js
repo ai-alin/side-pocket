@@ -642,11 +642,11 @@ async function restoreOrganize({ windowId, tabs = [], groups = [], order, closed
   return reopened.size;
 }
 
-async function aiOrganize({ base, windowId, tabs, folders, lang, mode = 'merge', lockedGroupIds = [], closedTabs = [], orderBeforeClose }) {
+async function aiOrganize({ base, windowId, tabs, folders = [], lang, mode = 'merge', lockedGroupIds = [], closedTabs = [], orderBeforeClose, useModel = true }) {
   // 侧栏已经关了重复标签。先记下能重开的信息，权限检查或模型失败时也能撤销。
   const closedOnly = closedTabs.length ? { windowId, closedTabs } : null;
   if (closedOnly) await run(() => chrome.storage.session.set({ [ORGANIZE_UNDO]: closedOnly }));
-  const config = await aiConfig(base);
+  const config = useModel ? await aiConfig(base) : null;
   const locked = new Set(lockedGroupIds);
   const requested = new Set(O.pickTabs(tabs).map((t) => t.id));
   const eligible = (current) => O.pickTabs(current).filter((t) => requested.has(t.id) && !isSelf(t) && !locked.has(t.groupId));
@@ -660,26 +660,52 @@ async function aiOrganize({ base, windowId, tabs, folders, lang, mode = 'merge',
     for (const members of tabBlocks(initial)) {
       const g = groups.get(members[0].groupId);
       const tabIds = members.filter((t) => urls.has(t.id)).map((t) => t.id);
-      if (g && tabIds.length) existingGroups.push({ id: g.id, title: g.title || '', color: g.color, tabIds });
+      if (g && tabIds.length) existingGroups.push({ id: g.id, title: g.title || '', color: g.color, tabIds, urls: members.map((t) => t.url) });
     }
   }
-  const answer = await chat(config, O.buildRequest({ tabs: participating, folders, existingGroups, lang, model: config.model }), { timeout: O.chatTimeout(participating.length) });
+  // 本地层：先往用户已有的组补同网站的，再把同网站够数的聚成组。剩下的散标签才问模型。
+  const loose = mode === 'merge' ? participating.filter((t) => t.groupId === NO_GROUP) : participating;
+  const { joined, rest: afterJoin } = O.joinBySite(loose, existingGroups);
+  const { groups: localGroups, rest } = O.groupBySite(afterJoin, { lang });
+  const answer = config && rest.length >= O.MIN_MODEL_GROUP
+    ? await chat(config, O.buildRequest({ tabs: rest, localGroups, existingGroups, lang, model: config.model }), { timeout: O.chatTimeout(rest.length) })
+    : null;
   return run(async () => {
     // 等模型时标签可能关掉、固定、换组或换网址，写入前重新确认。
     const current = await windowTabs(windowId);
     const before = eligible(current).filter((t) => urls.get(t.id) === t.url && (mode !== 'merge' || t.groupId === NO_GROUP));
+    const valid = new Set(before.map((t) => t.id));
+    const keep = (ids) => ids.filter((id) => valid.has(id));
     let result;
-    try {
-      result = O.parseResult(answer, { validIds: before.map((t) => t.id), folders, existingGroups });
-    } catch {
-      throw new Error(tr('aiBadResult'));
+    if (answer != null) {
+      try {
+        result = O.parseResult(answer, { validIds: valid, existingGroups, localGroups });
+      } catch {
+        throw new Error(tr('aiBadResult'));
+      }
+    } else {
+      result = { groups: localGroups, ungrouped: rest.map((t) => t.id) };
     }
-    return applyOrganize({ windowId, current, before, result, folders, mode, locked, closedOnly, orderBeforeClose });
+    // 本地补入的和模型补入的合到同一个已有组里。
+    const joinedById = new Map(joined.map((j) => [j.groupId, keep(j.tabIds)]));
+    const groups = [];
+    for (const g of result.groups) {
+      const tabIds = keep(g.tabIds);
+      if (g.groupId != null && joinedById.has(g.groupId)) joinedById.set(g.groupId, [...joinedById.get(g.groupId), ...tabIds]);
+      else if (tabIds.length) groups.push({ ...g, tabIds });
+    }
+    for (const [groupId, tabIds] of joinedById) {
+      const g = existingGroups.find((x) => x.id === groupId);
+      if (g && tabIds.length) groups.unshift({ title: g.title, color: g.color, groupId, tabIds });
+    }
+    const assigned = new Set(groups.flatMap((g) => g.tabIds));
+    result = { groups: O.assignColors(groups, folders), ungrouped: before.filter((t) => !assigned.has(t.id)).map((t) => t.id) };
+    return applyOrganize({ windowId, current, before, result, mode, locked, closedOnly, orderBeforeClose, usedModel: answer != null });
   });
 }
 
-/** 把模型结果写进 Chrome 标签组（走串行队列，和撤销不交错）；写之前存快照 */
-async function applyOrganize({ windowId, current, before, result, folders, mode, locked, closedOnly, orderBeforeClose }) {
+/** 把分组结果写进 Chrome 标签组（走串行队列，和撤销不交错）；写之前存快照 */
+async function applyOrganize({ windowId, current, before, result, mode, locked, closedOnly, orderBeforeClose, usedModel }) {
   const previousGroups = await chrome.tabGroups.query({ windowId });
   const previousIds = new Set(previousGroups.map((g) => g.id));
   const assignments = result.groups.filter((g) => g.groupId == null || previousIds.has(g.groupId));
@@ -708,7 +734,7 @@ async function applyOrganize({ windowId, current, before, result, folders, mode,
       if (groupId == null) await chrome.tabGroups.update(id, { title, color });
       if (!organized.has(id)) organized.set(id, organized.size);
     }
-    // 固定标签在前，接着是模型排好的组、其余旧组、散落的标签。同类保持原顺序。
+    // 固定标签在前，接着是这次排好的组、其余旧组、散落的标签。同类保持原顺序。
     const items = tabBlocks(await windowTabs(windowId)).map((members, index, blocks) => {
       const tab = members[0];
       const oldGroupRank = organized.size + index;
@@ -717,6 +743,10 @@ async function applyOrganize({ windowId, current, before, result, folders, mode,
       return { tab, rank, size: members.length, fixed: tab.pinned || locked.has(tab.groupId) };
     });
     await moveIntoOrder(items, 0, moveBlock);
+    // 整理后标签的落点。撤销前核对：有被关掉或被手动移组的，就不再撤销。
+    const after = await windowTabs(windowId);
+    snapshot.after = after.filter((t) => modified.has(t.id)).map(({ id, groupId }) => ({ id, groupId }));
+    await chrome.storage.session.set({ [ORGANIZE_UNDO]: snapshot });
   } catch (e) {
     // 自动回滚已写的分组。关掉的标签只在用户点撤销时重开；回滚失败就保留完整快照。
     await restoreOrganize({ ...snapshot, order: current.map((t) => t.id), closedTabs: [] }).then(() => closedOnly
@@ -727,27 +757,47 @@ async function applyOrganize({ windowId, current, before, result, folders, mode,
   const created = assignments.filter((g) => g.groupId == null);
   return {
     groups: created.length,
-    fromFolders: created.filter((g) => O.matchingFolder(g.title, folders)).length,
     ungrouped: result.ungrouped.length + result.groups.filter((g) => !assignments.includes(g)).reduce((n, g) => n + g.tabIds.length, 0),
     added: assignments.filter((g) => g.groupId != null).reduce((n, g) => n + g.tabIds.length, 0),
+    participating: before.length,
+    usedModel,
   };
+}
+
+/** 撤销还能不能用：快照里的标签都还在、都没被手动移组，才能用。 */
+async function undoState(windowId) {
+  const snapshot = (await chrome.storage.session.get(ORGANIZE_UNDO))[ORGANIZE_UNDO];
+  if (!snapshot || snapshot.windowId !== windowId) return { snapshot: null, stale: false };
+  if (!snapshot.after) return { snapshot, stale: false }; // 只关了重复标签、还没写组
+  const now = new Map((await windowTabs(windowId)).map((t) => [t.id, t.groupId]));
+  const stale = snapshot.after.some(({ id, groupId }) => !now.has(id) || now.get(id) !== groupId);
+  return { snapshot, stale };
 }
 
 function aiUndo({ windowId }) {
   return run(async () => {
-    const snapshot = (await chrome.storage.session.get(ORGANIZE_UNDO))[ORGANIZE_UNDO];
-    if (!snapshot || snapshot.windowId !== windowId) return false;
+    const { snapshot, stale } = await undoState(windowId);
+    if (!snapshot) return false;
+    if (stale) {
+      await chrome.storage.session.remove(ORGANIZE_UNDO);
+      return { stale: true };
+    }
     const reopened = await restoreOrganize(snapshot);
     await chrome.storage.session.remove(ORGANIZE_UNDO);
     return { reopened };
   });
 }
 
+async function aiCanUndo({ windowId }) {
+  const { snapshot, stale } = await undoState(windowId);
+  return !!snapshot && !stale;
+}
+
 /* ---------- 侧栏发来的操作 ---------- */
 
 const SAVED_OPS = new Set(['addFolder', 'rename', 'remove', 'move', 'pin', 'unpin', 'setColor', 'setCollapsed', 'saveTab', 'undoRemove']);
 const DEVICE_OPS = new Set(['setDeviceName', 'removeDevice', 'setShare']);
-const AI_OPS = { aiTest, aiOrganize, aiUndo };
+const AI_OPS = { aiTest, aiOrganize, aiUndo, aiCanUndo };
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !msg || typeof msg.type !== 'string') return false;

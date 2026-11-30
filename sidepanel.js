@@ -1800,7 +1800,7 @@ let organizing = false;
 const aiBaseInput = $('#ai-url');
 const aiKeyInput = $('#ai-key');
 const aiModelInput = $('#ai-model');
-const aiUseFolders = $('#ai-use-folders');
+const aiFolderColors = $('#ai-folder-colors');
 const organizeButton = $('#organize');
 const pendingPermissions = new Map();
 
@@ -1810,11 +1810,11 @@ function fillAiUi(config) {
   for (const [input, field] of [[aiBaseInput, 'base'], [aiKeyInput, 'key'], [aiModelInput, 'model']]) {
     if (document.activeElement !== input && (!previous || previous[field] !== aiConfig[field])) input.value = aiConfig[field] || '';
   }
-  aiUseFolders.checked = aiConfig.useFolders !== false;
+  aiFolderColors.checked = aiConfig.folderColors !== false;
 }
 
 function saveAiConfig(patch) {
-  aiConfig = { base: '', key: '', model: '', useFolders: true, ...aiConfig, ...patch };
+  aiConfig = { base: '', key: '', model: '', folderColors: true, ...aiConfig, ...patch };
   aiSave = chrome.storage.local.set({ [O.AI_KEY]: aiConfig });
   return aiSave;
 }
@@ -1842,6 +1842,7 @@ async function undoOrganize() {
   try {
     const result = await aiOp('aiUndo', { windowId: winId });
     if (!result) return showStatus(tr('aiUndoGone'), 'warn', 3500);
+    if (result.stale) return showStatus(tr('aiUndoStale'), 'warn', 4000);
     showStatus(result.reopened ? tr('aiReopened', result.reopened) : tr('aiRestored'), 'info', 2500);
   } catch (e) {
     showOpError(e);
@@ -1858,7 +1859,7 @@ function organizeDuplicates(tabs, mode) {
   return mode === 'merge' ? duplicates.filter((id) => tabs.find((t) => t.id === id).groupId === NO_GROUP) : duplicates;
 }
 
-async function organizeTabs(mode = 'merge', closeIds = []) {
+async function organizeTabs(mode = 'merge', closeIds = [], { useModel = !!aiConfig.key } = {}) {
   if (organizing) return;
   organizing = true;
   organizeButton.disabled = true;
@@ -1867,9 +1868,11 @@ async function organizeTabs(mode = 'merge', closeIds = []) {
   let closedTabs = [];
   try {
     const base = O.normalizeBase(aiBaseInput.value.trim() || O.DEFAULT_BASE);
-    const saving = aiSave;
-    if (!(await requestAiPermission(base))) return;
-    await saving;
+    if (useModel) {
+      const saving = aiSave;
+      if (!(await requestAiPermission(base))) return;
+      await saving;
+    }
 
     const locked = new Set(lockedGroupIds);
     const current = await chrome.tabs.query({ windowId: winId });
@@ -1889,7 +1892,8 @@ async function organizeTabs(mode = 'merge', closeIds = []) {
     }))).filter(Boolean);
     const closed = new Set(closedTabs.map((t) => t.id));
     const remaining = tabs.filter((t) => !closed.has(t.id));
-    const folders = aiConfig.useFolders === false ? [] : Object.values(state.nodes)
+    // 文件夹名只在本机用来配色，不发给模型。
+    const folders = aiConfig.folderColors === false ? [] : Object.values(state.nodes)
       .filter((n) => n.type === 'folder').map(({ title, color }) => ({ title, color }));
     // Chrome 会在写组的每一步发事件。等整批写完，再一次性换成最新的列表。
     tabsRefreshPaused = true;
@@ -1904,9 +1908,11 @@ async function organizeTabs(mode = 'merge', closeIds = []) {
     $('#window-section > .sec-head').scrollIntoView({ block: 'start', behavior: Motion.reduce ? 'auto' : 'smooth' });
     organizeMotion.begin(tr('aiWorking', remaining.length));
     const result = await aiOp('aiOrganize', { base, windowId: winId, tabs: remaining, folders, lang: getLang(), mode,
-      lockedGroupIds: [...locked], closedTabs, orderBeforeClose });
+      lockedGroupIds: [...locked], closedTabs, orderBeforeClose, useModel });
     await refresh({ organizeResult: true }).catch((e) => console.warn('[side-pocket] 整理后读取标签失败', e));
-    organizeMotion.showResult(tr('aiDone', result.groups, result.fromFolders, result.ungrouped, result.added));
+    organizeMotion.showResult(tr('aiDone', result.groups, result.ungrouped, result.added));
+    if (!result.usedModel && !aiConfig.key && result.ungrouped) showStatus(tr('aiNoKeyHint'), 'info', 8000, { label: tr('aiGoSettings'), run: openAiSettings });
+    else if (result.ungrouped * 2 > result.participating) showStatus(tr('aiManyLeft', result.ungrouped), 'info', 6000);
   } catch (e) {
     organizeMotion.showResult(tr('aiFailed', e.message), { failed: true, undo: closedTabs.length > 0 });
   } finally {
@@ -1919,25 +1925,25 @@ async function organizeTabs(mode = 'merge', closeIds = []) {
   }
 }
 
-function startOrganize(mode) {
+function openAiSettings() {
+  setAiFold(false);
+  setSettingsOpen(true);
+  aiKeyInput.focus();
+}
+
+// 没填 key 时只按网站分组，不联网。
+function startOrganize(mode, { useModel = !!aiConfig.key } = {}) {
   if (document.documentElement.classList.contains('booting')) return;
   setSettingsOpen(false);
   hideMenu();
-  if (!aiConfig.key) return showStatus(tr('aiMissingKey'), 'warn', 8000, {
-    label: tr('aiGoSettings'), run: () => {
-      setAiFold(false);
-      setSettingsOpen(true);
-      aiKeyInput.focus();
-    },
-  });
   const { tabs } = O.capTabs(pickOrganizeTabs(winTabs, lockedGroupIds));
   if (tabs.length < 3) return showStatus(tr('aiTooFew'), 'info', 3500);
   const duplicates = organizeDuplicates(tabs, mode);
   if (duplicates.length) return showStatus(tr('aiDuplicates', duplicates.length), 'info', 20000, [
-    { label: tr('aiCloseDuplicates'), run: () => organizeTabs(mode, duplicates) },
-    { label: tr('aiKeepDuplicates'), run: () => organizeTabs(mode) },
+    { label: tr('aiCloseDuplicates'), run: () => organizeTabs(mode, duplicates, { useModel }) },
+    { label: tr('aiKeepDuplicates'), run: () => organizeTabs(mode, [], { useModel }) },
   ]);
-  organizeTabs(mode);
+  organizeTabs(mode, [], { useModel });
 }
 
 function setupAiUi() {
@@ -1973,7 +1979,7 @@ function setupAiUi() {
       if (input.value !== (aiConfig[field] || '')) saveAiConfig({ [field]: input.value }).catch(showOpError);
     });
   }
-  aiUseFolders.addEventListener('change', () => saveAiConfig({ useFolders: aiUseFolders.checked }).catch(showOpError));
+  aiFolderColors.addEventListener('change', () => saveAiConfig({ folderColors: aiFolderColors.checked }).catch(showOpError));
   chrome.storage.local.onChanged.addListener((changes) => {
     if (changes[O.AI_KEY]) fillAiUi(changes[O.AI_KEY].newValue);
   });
@@ -2011,14 +2017,17 @@ function setupAiUi() {
     organizeMotion.hideResult();
     undoOrganize();
   });
-  organizeButton.addEventListener('contextmenu', (e) => {
+  organizeButton.addEventListener('contextmenu', async (e) => {
     e.preventDefault();
     e.stopPropagation();
     if (organizing) return;
     setSettingsOpen(false);
+    const canUndo = await aiOp('aiCanUndo', { windowId: winId }).catch(() => false);
     showMenu(e.clientX, e.clientY, [
       { label: tr('organizeMerge'), run: () => startOrganize('merge') },
       { label: tr('organizeRebuild'), run: () => startOrganize('rebuild') },
+      ...(aiConfig.key ? [{ label: tr('organizeBySite'), run: () => startOrganize('merge', { useModel: false }) }] : []),
+      ...(canUndo ? [{ label: tr('organizeUndoLast'), run: () => { organizeMotion.hideResult(); undoOrganize(); } }] : []),
     ]);
   });
 }
