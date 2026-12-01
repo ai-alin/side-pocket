@@ -646,12 +646,14 @@ console.log('一键整理标签页');
   check('去设置：显示 AI 配置，自动展开并聚焦 API Key，没有多余的开关', (await aiFold.locator('[data-i18n="aiSettings"]').textContent()) === 'AI 配置' && await aiFold.getAttribute('aria-expanded') === 'true' && (await aiKey.evaluate((e) => e === document.activeElement && e.type === 'password')) && (await panel.locator('#ai-body input[type=checkbox]').count()) === 0);
   await panel.locator('#sync-state').click();
   await panel.locator('#organize').click({ button: 'right' });
+  await panel.locator('#menu:not([hidden]) button').first().waitFor(); // 菜单要先问后台能不能撤销，再显示
   check('右键菜单：没填 Key 时有「撤销上次整理」，没有「按网站整理」', JSON.stringify(await panel.locator('#menu button').allTextContents()) === '["整理（保留现有组）","重新整理全部","撤销上次整理"]', JSON.stringify(await panel.locator('#menu button').allTextContents()));
   await sw.evaluate((id) => chrome.tabs.ungroup(id), localTabs.a); // 手动动过标签
   await sleep(300);
   await panel.locator('#menu button').filter({ hasText: /^撤销上次整理$/ }).click();
   check('整理后手动移过标签：撤销失效并说明', !!(await until(async () => (await panel.locator('#status .status-text').textContent()) === '整理后标签被动过，不能撤销了', 4000)));
   await panel.locator('#organize').click({ button: 'right' });
+  await panel.locator('#menu:not([hidden]) button').first().waitFor(); // 菜单要先问后台能不能撤销，再显示
   check('失效后菜单里不再有撤销', JSON.stringify(await panel.locator('#menu button').allTextContents()) === '["整理（保留现有组）","重新整理全部"]', JSON.stringify(await panel.locator('#menu button').allTextContents()));
   await panel.keyboard.press('Escape');
   // 再整理一次，这次不点撤销，直接手动挪标签，看菜单会不会说明原因
@@ -662,6 +664,7 @@ console.log('一键整理标签页');
   await sw.evaluate(async (id) => { const t = await chrome.tabs.get(id); await chrome.tabs.move(id, { index: t.index === 0 ? 1 : 0 }); }, localTabs.solo); // 只重排，不改组
   await sleep(300);
   await panel.locator('#organize').click({ button: 'right' });
+  await panel.locator('#menu:not([hidden]) button').first().waitFor(); // 菜单要先问后台能不能撤销，再显示
   check('整理后手动重排：菜单里显示上次整理已不能撤销及原因', JSON.stringify(await panel.locator('#menu button').allTextContents()) === '["整理（保留现有组）","重新整理全部","上次整理已不能撤销（标签被动过）"]', JSON.stringify(await panel.locator('#menu button').allTextContents()));
   await panel.keyboard.press('Escape');
   await sw.evaluate(async ([ids, keep, windowId]) => {
@@ -801,9 +804,11 @@ console.log('一键整理标签页');
   check('锁定组：组头显示锁，状态记在当前会话', !!(await until(async () => (await lockedHead.locator('.group-lock').count()) === 1)) && (await lockedHead.getAttribute('title')).endsWith('（已锁定）') && JSON.stringify(await sessionLocks()) === JSON.stringify([addTabs.locked]));
   const rebuild = async () => {
     await panel.locator('#organize').click({ button: 'right' });
+  await panel.locator('#menu:not([hidden]) button').first().waitFor(); // 菜单要先问后台能不能撤销，再显示
     await panel.locator('#menu button').filter({ hasText: /^重新整理全部$/ }).click();
   };
   await panel.locator('#organize').click({ button: 'right' });
+  await panel.locator('#menu:not([hidden]) button').first().waitFor(); // 菜单要先问后台能不能撤销，再显示
   check('魔棒右键菜单提供增量整理、重新整理全部和按网站整理', JSON.stringify(await panel.locator('#menu button').allTextContents()) === '["整理（保留现有组）","重新整理全部","按网站整理（不用 AI）"]', JSON.stringify(await panel.locator('#menu button').allTextContents()));
   await panel.keyboard.press('Escape');
   await rebuild();
