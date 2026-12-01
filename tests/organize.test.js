@@ -300,11 +300,11 @@ test('接口地址补协议、去尾斜杠，只允许本机用 HTTP', () => {
   assert.throws(() => normalizeBase('https://*.example.test/v1'), /有效的接口地址/);
 });
 
-test('超时按标签数放宽：60 秒起，每个标签 0.3 秒，120 秒封顶', () => {
-  assert.equal(chatTimeout(), 60000);
-  assert.equal(chatTimeout(80), 84000);
-  assert.equal(chatTimeout(150), 105000);
-  assert.equal(chatTimeout(400), 120000);
+test('超时按标签数放宽：90 秒起，每个标签 0.3 秒，150 秒封顶', () => {
+  assert.equal(chatTimeout(), 90000);
+  assert.equal(chatTimeout(80), 114000);
+  assert.equal(chatTimeout(150), 135000);
+  assert.equal(chatTimeout(400), 150000);
 });
 
 test('名字硬拼的本地组：带上成员标题请模型起名，只改名不动成员；认识的网站、禁用名、类别词、撞名的都不改', () => {

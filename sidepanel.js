@@ -1865,6 +1865,8 @@ async function organizeTabs(mode = 'merge', closeIds = [], { useModel = !!aiConf
   organizeButton.disabled = true;
   const list = $('#tabs');
   let resumeTimer;
+  let slowTimer;
+  let cancelled = false;
   let closedTabs = [];
   try {
     // 只按网站整理时不碰接口地址：地址填错了也不该挡住本地分组。
@@ -1903,8 +1905,13 @@ async function organizeTabs(mode = 'merge', closeIds = [], { useModel = !!aiConf
     resumeTimer = setTimeout(() => {
       tabsRefreshPaused = false;
       refreshSoon('tabs', 0);
-    }, 90_000);
+    }, 160_000);
     list.inert = true;
+    // 等久了说明原因并让用户能取消：快慢取决于模型，不是卡住了。
+    if (useModel) slowTimer = setTimeout(() => showStatus(tr('aiSlow'), 'info', 0, { label: tr('aiCancel'), run: () => {
+      cancelled = true;
+      aiOp('aiCancel', { windowId: winId }).catch(() => {});
+    } }), O.SLOW_HINT_MS);
     if (secCollapsed.window) toggleSection('window');
     $('#window-section > .sec-head').scrollIntoView({ block: 'start', behavior: Motion.reduce ? 'auto' : 'smooth' });
     organizeMotion.begin(tr('aiWorking', remaining.length));
@@ -1916,9 +1923,11 @@ async function organizeTabs(mode = 'merge', closeIds = [], { useModel = !!aiConf
     else if (!result.usedModel && !aiConfig.key && result.ungrouped) showStatus(tr('aiNoKeyHint'), 'info', 8000, { label: tr('aiGoSettings'), run: openAiSettings });
     else if (result.ungrouped * 2 > result.participating) showStatus(tr('aiManyLeft', result.ungrouped), 'info', 6000);
   } catch (e) {
-    organizeMotion.showResult(tr('aiFailed', e.message), { failed: true, undo: closedTabs.length > 0 });
+    organizeMotion.showResult(cancelled ? tr('aiCancelled') : tr('aiFailed', e.message), { failed: true, undo: closedTabs.length > 0 });
   } finally {
     clearTimeout(resumeTimer);
+    clearTimeout(slowTimer);
+    if ($('#status .status-text')?.textContent === tr('aiSlow')) $('#status').hidden = true;
     tabsRefreshPaused = false;
     organizing = false;
     organizeButton.disabled = false;

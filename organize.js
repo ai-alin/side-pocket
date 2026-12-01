@@ -10,12 +10,13 @@ import { FOLDER_COLORS } from './model.js';
 export const AI_KEY = 'ai.config';
 export const LOCKED_GROUPS_KEY = 'groups.locked'; // storage.session：{ 窗口 id: [组 id, …] }
 export const DEFAULT_BASE = 'https://api.openai.com/v1';
-export const DEFAULT_MODEL = 'gpt-4o-mini';
+export const DEFAULT_MODEL = 'gpt-6-luna'; // 2026-12 实测 gpt-4o-mini 只过一半红线，不遵守词表范围
 export const MAX_ORGANIZE_TABS = 150;
 export const MIN_SITE_GROUP = 5; // 同一个网站多少个标签起本地成组。不够的交给模型：有同类就进类别组，免得「Gemini」和「AI」并列
 export const MIN_MODEL_GROUP = 2; // 模型新建的类别组至少几个标签
-// 整理的标签越多，模型要输出的 id 越多，超时按标签数放宽：60 秒起，每个标签加 0.3 秒，最多 120 秒。
-export const chatTimeout = (tabCount = 0) => Math.min(120000, 60000 + tabCount * 300);
+// 超时只是兜底：等久了侧栏会提示并给取消按钮。实测慢的模型 36 个标签要 60 到 110 秒，所以 90 秒起，每个标签加 0.3 秒，最多 150 秒。
+export const chatTimeout = (tabCount = 0) => Math.min(150000, 90000 + tabCount * 300);
+export const SLOW_HINT_MS = 15000; // 等这么久还没结果，就告诉用户是模型慢，并让他能取消
 
 export function normalizeBase(input) {
   const value = input.trim();
@@ -279,7 +280,7 @@ export function buildRequest({ tabs, localGroups = [], existingGroups = [], lang
       'localGroups 是已经按网站分好的组，成员不变，组名不改。散标签如果属于同一个网站或明显属于该组，就补进去：输出时写 {"site": 该组的 site, "tabIds": [...]}，不用写 title。',
     ] : []),
     ...(localGroups.some((g) => g.guess) ? [
-      'localGroups 里带 needsName 的组，现在的名字是从域名硬拼的，用户认不出。看 sampleTitles 给它起一个用户一眼认得的名字：标题里反复出现的产品名（都是 Kuboard 就叫 Kuboard），或者 2 到 6 个字的说法（公司内部的几个后台可以叫「公司后台」）。不要用词表里的类别词。输出 {"site": 该组的 site, "title": 新名字, "tabIds": []}，tabIds 里可以同时放要补进去的散标签。拿不准就不写，保留原名。',
+      'localGroups 里带 needsName 的组，现在的名字是从域名硬拼的，用户认不出。看 sampleTitles 给它起一个用户一眼认得的名字：标题里反复出现的产品名（都是 Kuboard 就叫 Kuboard），或者 2 到 6 个字的说法（公司内部的几个后台可以叫「公司后台」）。不要用词表里的类别词。输出 {"site": 该组的 site, "title": 新名字, "tabIds": []}，tabIds 里可以同时放要补进去的散标签。每个带 needsName 的组都要给一个名字，不要留着原名。',
     ] : []),
     ...(existingGroups.length ? [
       'existingGroups 是用户自己建的组，成员留在原组，组名不改。先看散标签能不能补进这些组（同网站、同产品，或明显属于该组的主题）：能补的输出 {"groupId": 该组的 id, "tabIds": [...]}，不用写 title；补不进的才新建组。',

@@ -752,7 +752,7 @@ console.log('一键整理标签页');
     }
     await (body.max_tokens === 5 ? allowPing : allowAnswer);
     const content = body.max_tokens === 5 ? '12345678901234567890后面的字不显示' : JSON.stringify({ groups: modelGroups });
-    await r.fulfill({ headers, json: { choices: [{ message: { content } }] } });
+    await r.fulfill({ headers, json: { choices: [{ message: { content } }] } }).catch(() => {}); // 请求被取消后再回答会失败，不用管
   });
   await panel.locator('#ai-url').fill('api.example.test/v1/');
   await panel.locator('#ai-url').press('Enter');
@@ -902,6 +902,18 @@ console.log('一键整理标签页');
   const mergeRestored = await until(async () => (await statusText()) === '已恢复'
     && JSON.stringify(await nativeLayout()) === JSON.stringify(beforeMerge), 5000);
   check('撤销增量整理：新成员回到组外原位，已有组 ID 保持', !!mergeRestored && await sw.evaluate(async (id) => (await chrome.tabs.get(id)).groupId, addTabs.a) === workGroup, JSON.stringify(await nativeLayout()));
+  // 模型迟迟不回：15 秒后提示是模型慢，可以取消；取消后标签不动。
+  allowAnswer = new Promise((r) => { release = r; });
+  const beforeCancel = await nativeLayout();
+  await panel.locator('#organize').click();
+  const slowText = '模型还没有回应。整理快慢取决于你选的模型，可以继续等，也可以取消';
+  const slow = await until(async () => (await panel.locator('#status .status-text').textContent().catch(() => '')) === slowText && await panel.locator('#status').isVisible(), 22000);
+  check('等了 15 秒模型还没回：提示快慢取决于模型，并给取消按钮', !!slow && JSON.stringify(await panel.locator('#status .status-act').allTextContents()) === '["取消"]' && await panel.locator('#organize').isDisabled());
+  await panel.locator('#status .status-act').click();
+  const cancelledOk = await until(async () => (await statusText()) === '已取消整理，标签没有动' && !(await panel.locator('#organize').isDisabled()), 5000);
+  check('点取消：立刻停下，标签和组都没动，提示条收起', !!cancelledOk && JSON.stringify(await nativeLayout()) === JSON.stringify(beforeCancel) && await panel.locator('#status').evaluate((x) => x.hidden), JSON.stringify([await statusText(), await nativeLayout()])); // 提示条收起有淡出动画，看 hidden 标记
+  release();
+  await sleep(300);
   const failedDuplicateId = await sw.evaluate(async ([windowId, url, groupId, before]) => {
     const { id } = await chrome.tabs.create({ windowId, url, active: false });
     await chrome.tabs.group({ tabIds: id, groupId });

@@ -487,9 +487,12 @@ async function aiConfig(base) {
   return { base: savedBase, key: config.key, model: config.model || O.DEFAULT_MODEL };
 }
 
-async function chat({ base, key }, body, { timeout = O.chatTimeout() } = {}) {
+const organizeAborts = new Map(); // 窗口 id → 正在等模型的那次整理的 AbortController
+
+async function chat({ base, key }, body, { timeout = O.chatTimeout(), cancelKey } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
+  if (cancelKey != null) organizeAborts.set(cancelKey, controller);
   // 侧栏关掉后也让这次请求跑完。Chrome 30 秒没收到扩展 API 调用可能会回收后台。
   const keepAlive = setInterval(() => chrome.runtime.getPlatformInfo(), 20000);
   const redact = (value) => value.replaceAll(key, '••••');
@@ -505,10 +508,11 @@ async function chat({ base, key }, body, { timeout = O.chatTimeout() } = {}) {
     });
     text = await response.text();
   } catch {
-    throw new Error(tr(controller.signal.aborted ? 'aiTimeout' : 'aiNetworkError'));
+    throw new Error(tr(controller.signal.reason === 'cancel' ? 'aiCancelled' : controller.signal.aborted ? 'aiTimeout' : 'aiNetworkError'));
   } finally {
     clearTimeout(timer);
     clearInterval(keepAlive);
+    if (organizeAborts.get(cancelKey) === controller) organizeAborts.delete(cancelKey);
   }
   if (!response.ok) throw new Error(`HTTP ${response.status}：${redact(text).slice(0, 200)}`);
   let answer;
@@ -682,7 +686,7 @@ async function aiOrganize({ base, windowId, tabs, folders = [], lang, mode = 'me
   // 有散标签要归类，或者有本地组的名字是从域名硬拼的、要请模型起名。
   const askModel = config && ((rest.length >= 1 && (rest.length >= O.MIN_MODEL_GROUP || canJoin)) || localGroups.some((g) => g.guess));
   const answer = askModel
-    ? await chat(config, O.buildRequest({ tabs: rest, localGroups, existingGroups, lang, model: config.model }), { timeout: O.chatTimeout(rest.length) })
+    ? await chat(config, O.buildRequest({ tabs: rest, localGroups, existingGroups, lang, model: config.model }), { timeout: O.chatTimeout(rest.length), cancelKey: windowId })
     : null;
   return run(async () => {
     // 等模型时标签可能关掉、固定、换组、换网址，用户也可能新锁了组。写入前重新确认。
@@ -853,7 +857,14 @@ function aiCanUndo({ windowId }) {
 
 const SAVED_OPS = new Set(['addFolder', 'rename', 'remove', 'move', 'pin', 'unpin', 'setColor', 'setCollapsed', 'saveTab', 'undoRemove']);
 const DEVICE_OPS = new Set(['setDeviceName', 'removeDevice', 'setShare']);
-const AI_OPS = { aiTest, aiOrganize, aiUndo, aiCanUndo };
+/** 用户不想等了：掐掉这个窗口正在等的模型请求。标签还没被动过，关掉的重复标签仍可撤销。 */
+function aiCancel({ windowId }) {
+  const controller = organizeAborts.get(windowId);
+  controller?.abort('cancel');
+  return !!controller;
+}
+
+const AI_OPS = { aiTest, aiOrganize, aiUndo, aiCanUndo, aiCancel };
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !msg || typeof msg.type !== 'string') return false;
