@@ -115,6 +115,9 @@ const SITE_NAMES = {
 
 const pickLang = (name, lang) => typeof name === 'string' ? name : name[lang === 'zh' ? 'zh' : 'en'];
 
+/** 这个网站在不在常用名表里。不在的话 siteName 给的是从域名硬拼的名字（epubgame.com 叫 Epubgame），用户多半认不出。 */
+export const isKnownSite = (site) => Object.hasOwn(HOST_NAMES, site) || Object.hasOwn(SITE_NAMES, site);
+
 /** 网站的常用名。 */
 export function siteName(site, lang = 'zh') {
   const known = (Object.hasOwn(HOST_NAMES, site) && HOST_NAMES[site]) || (Object.hasOwn(SITE_NAMES, site) && SITE_NAMES[site]);
@@ -141,8 +144,15 @@ export function groupBySite(tabs, { lang = 'zh', min = MIN_SITE_GROUP } = {}) {
   const groups = [];
   const rest = [];
   for (const [site, members] of buckets) {
-    if (site && members.length >= min) groups.push({ site, title: siteName(site, lang), tabIds: members.map((t) => t.id) });
-    else rest.push(...members);
+    if (site && members.length >= min) {
+      const group = { site, title: siteName(site, lang), tabIds: members.map((t) => t.id) };
+      // 名字是硬拼的：带上几个成员标题，有模型时请它起个认得出的名字。成员不交给模型动。
+      if (!isKnownSite(site) && !isAddress(site)) {
+        group.guess = true;
+        group.titles = [...new Set(members.map((t) => [...cleanGroupName(t.title || '')].slice(0, 60).join('')).filter(Boolean))].slice(0, 6);
+      }
+      groups.push(group);
+    } else rest.push(...members);
   }
   rest.sort((a, b) => a.index - b.index);
   return { groups, rest };
@@ -268,6 +278,9 @@ export function buildRequest({ tabs, localGroups = [], existingGroups = [], lang
     ...(localGroups.length ? [
       'localGroups 是已经按网站分好的组，成员不变，组名不改。散标签如果属于同一个网站或明显属于该组，就补进去：输出时写 {"site": 该组的 site, "tabIds": [...]}，不用写 title。',
     ] : []),
+    ...(localGroups.some((g) => g.guess) ? [
+      'localGroups 里带 needsName 的组，现在的名字是从域名硬拼的，用户认不出。看 sampleTitles 给它起一个用户一眼认得的名字：标题里反复出现的产品名（都是 Kuboard 就叫 Kuboard），或者 2 到 6 个字的说法（公司内部的几个后台可以叫「公司后台」）。不要用词表里的类别词。输出 {"site": 该组的 site, "title": 新名字, "tabIds": []}，tabIds 里可以同时放要补进去的散标签。拿不准就不写，保留原名。',
+    ] : []),
     ...(existingGroups.length ? [
       'existingGroups 是用户自己建的组，成员留在原组，组名不改。先看散标签能不能补进这些组（同网站、同产品，或明显属于该组的主题）：能补的输出 {"groupId": 该组的 id, "tabIds": [...]}，不用写 title；补不进的才新建组。',
     ] : []),
@@ -280,7 +293,10 @@ export function buildRequest({ tabs, localGroups = [], existingGroups = [], lang
     '严格返回 JSON {"groups":[{"title":"","color":"","tabIds":[]}]}，补进已有组的项用 groupId 或 site 代替 title，不要加别的文字。',
   ].join('\n');
   const data = { tabs: tabs.map(cleanTab) };
-  if (localGroups.length) data.localGroups = localGroups.map(({ title, site, tabIds }) => ({ title, site, tabIds }));
+  if (localGroups.length) {
+    data.localGroups = localGroups.map(({ title, site, tabIds, guess, titles }) => guess
+      ? { title, site, tabIds, needsName: true, sampleTitles: titles } : { title, site, tabIds });
+  }
   if (existingGroups.length) data.existingGroups = existingGroups.map(({ id, title = '', color, tabIds }) => ({ id, title, color, tabIds }));
   return {
     model,
@@ -319,7 +335,9 @@ export function parseResult(text, { validIds, existingGroups = [], localGroups =
   if (!Array.isArray(raw?.groups)) throw new Error('读不懂模型返回的分组结果');
   const left = new Set(validIds);
   for (const g of [...existingGroups, ...localGroups]) for (const id of g.tabIds) left.delete(id);
-  const local = localGroups.map((g) => ({ ...g, tabIds: [...g.tabIds] }));
+  const local = localGroups.map(({ guess, titles, ...g }) => ({ ...g, tabIds: [...g.tabIds] }));
+  const renamable = new Set(localGroups.filter((g) => g.guess).map((g) => g.site));
+  const categoryWords = new Set(CATEGORIES.flatMap((c) => [c.zh.toLowerCase(), c.en.toLowerCase()]));
   const joined = new Map();
   const created = [];
   const byName = (list, name) => {
@@ -329,9 +347,15 @@ export function parseResult(text, { validIds, existingGroups = [], localGroups =
   for (const g of raw.groups) {
     if (!g || !Array.isArray(g.tabIds)) continue;
     const tabIds = [...new Set(g.tabIds)].filter((id) => left.has(id));
-    if (!tabIds.length) continue;
     const name = typeof g.title === 'string' ? cleanGroupName(g.title) : '';
     let mine = typeof g.site === 'string' ? local.find((l) => l.site === g.site) : null;
+    // 给名字硬拼的本地组起名：只改名，成员不动。禁用名、类别词、和别的本地组撞名的都不收。
+    if (mine && renamable.has(mine.site) && name && !isBannedName(name) && !categoryWords.has(name.toLowerCase())
+      && !local.some((l) => l !== mine && nameKey(l.title) === name.toLowerCase())) {
+      mine.title = [...name].slice(0, 24).join('');
+      renamable.delete(mine.site);
+    }
+    if (!tabIds.length) continue;
     let existing = g.groupId != null ? existingGroups.find((x) => x.id === g.groupId) : null;
     if (!mine && !existing && name) {
       mine = byName(local, name);

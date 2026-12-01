@@ -306,3 +306,33 @@ test('超时按标签数放宽：60 秒起，每个标签 0.3 秒，120 秒封�
   assert.equal(chatTimeout(150), 105000);
   assert.equal(chatTimeout(400), 120000);
 });
+
+test('名字硬拼的本地组：带上成员标题请模型起名，只改名不动成员；认识的网站、禁用名、类别词、撞名的都不改', () => {
+  const tabs = [
+    ...make(['https://prod-kuboard.epubgame.com/a', 'https://test-kuboard.epubgame.com/b', 'https://fortress.epubgame.com/c', 'https://prod-kuboard.epubgame.com/d', 'https://prod-kuboard.epubgame.com/e']),
+    ...make(['https://github.com/a', 'https://github.com/b', 'https://github.com/c', 'https://github.com/d', 'https://github.com/e'], 5),
+    ...make(['https://cmp.acme.test/1', 'https://ad.acme.test/2', 'https://amc.acme.test/3', 'https://cmp.acme.test/4', 'https://cmp.acme.test/5'], 10),
+    ...make(['http://10.0.0.8/1', 'http://10.0.0.8/2', 'http://10.0.0.8/3', 'http://10.0.0.8/4', 'http://10.0.0.8/5'], 15),
+  ].map((t, i) => ({ ...t, title: i < 5 ? (i === 2 ? 'fortress' : '\u200bKuboard') : `页面 ${i}` }));
+  const { groups } = groupBySite(tabs);
+  assert.deepEqual(groups.map((g) => [g.title, !!g.guess, g.titles]), [
+    ['Epubgame', true, ['Kuboard', 'fortress']], ['GitHub', false, undefined],
+    ['Acme', true, ['页面 10', '页面 11', '页面 12', '页面 13', '页面 14']], ['10.0.0.8', false, undefined],
+  ]);
+  const request = buildRequest({ tabs: [], localGroups: groups, lang: 'zh', model: 'm' });
+  assert.match(request.messages[0].content, /带 needsName 的组/);
+  assert.deepEqual(JSON.parse(request.messages[1].content).localGroups.map((g) => [g.site, g.needsName, g.sampleTitles]), [
+    ['epubgame.com', true, ['Kuboard', 'fortress']], ['github.com', undefined, undefined],
+    ['acme.test', true, ['页面 10', '页面 11', '页面 12', '页面 13', '页面 14']], ['10.0.0.8', undefined, undefined],
+  ]);
+  const raw = { groups: [
+    { site: 'epubgame.com', title: ' Kuboard ', tabIds: [] },
+    { site: 'github.com', title: '代码', tabIds: [] },
+    { site: 'acme.test', title: '开发', tabIds: [] },
+    { site: 'acme.test', title: '其 他', tabIds: [] },
+    { site: 'acme.test', title: 'kuboard', tabIds: [] },
+  ] };
+  const result = parseResult(JSON.stringify(raw), { validIds: [], localGroups: groups });
+  assert.deepEqual(result.groups.map((g) => g.title), ['Kuboard', 'GitHub', 'Acme', '10.0.0.8']);
+  assert.deepEqual(result.groups[0], { site: 'epubgame.com', title: 'Kuboard', tabIds: [1, 2, 3, 4, 5] }); // 不带 guess 和 titles
+});

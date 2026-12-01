@@ -679,7 +679,8 @@ async function aiOrganize({ base, windowId, tabs, folders = [], lang, mode = 'me
   // 150 个的上限只管发给模型的散标签；本地分组看全部。
   const { tabs: rest, dropped } = O.capTabs(allRest);
   const canJoin = localGroups.length > 0 || existingGroups.length > 0;
-  const askModel = config && rest.length >= 1 && (rest.length >= O.MIN_MODEL_GROUP || canJoin);
+  // 有散标签要归类，或者有本地组的名字是从域名硬拼的、要请模型起名。
+  const askModel = config && ((rest.length >= 1 && (rest.length >= O.MIN_MODEL_GROUP || canJoin)) || localGroups.some((g) => g.guess));
   const answer = askModel
     ? await chat(config, O.buildRequest({ tabs: rest, localGroups, existingGroups, lang, model: config.model }), { timeout: O.chatTimeout(rest.length) })
     : null;

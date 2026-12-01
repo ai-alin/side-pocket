@@ -45,7 +45,7 @@ This switch only controls the list of open pages. It does not change Chrome's ow
 
 ## Organize tabs (optional, requires your own API key)
 
-Without an API key, Organize tabs groups tabs by site entirely on this computer and makes no network requests. After you enter an API key and click Organize tabs, Side Pocket first groups tabs by site locally. If loose tabs remain, it sends their IDs, titles, addresses and site names, together with the names, colors, site and member IDs of the groups already formed in this window (both site groups made locally and groups you created yourself), directly to the OpenAI-compatible API address you entered. It strips query strings and fragments from addresses but keeps the path; a local `file://` tab, if included, carries its file path. If every tab was grouped by site, no request is made. Saved folder names are never sent; they are only used on this computer to pick a color for a group with the same name.
+Without an API key, Organize tabs groups tabs by site entirely on this computer and makes no network requests. After you enter an API key and click Organize tabs, Side Pocket first groups tabs by site locally. If loose tabs remain, it sends their IDs, titles, addresses and site names, together with the names, colors, site and member IDs of the groups already formed in this window (both site groups made locally and groups you created yourself), directly to the OpenAI-compatible API address you entered. For a site group whose site Side Pocket does not recognize (for example a company's internal tools), it also sends up to six of that group's tab titles so the model can suggest a readable group name. It strips query strings and fragments from addresses but keeps the path; a local `file://` tab, if included, carries its file path. If every tab was grouped by site, no request is made. Saved folder names are never sent; they are only used on this computer to pick a color for a group with the same name.
 
 The connection test sends a short test message with your configured model and key. The developer does not receive these requests or their results. Your key is stored in `chrome.storage.local` and is never synced. Undo information, which contains tab IDs, order and group details, is kept in Chrome's session storage.
 
@@ -127,7 +127,7 @@ Side Pocket 没有自己的服务器。开发者收不到、看不到、也不�
 
 ## 整理标签页（可选，需要你自己的 API key）
 
-没填 API Key 时，整理只在本机按网站分组，不联网。填好 API Key 并点击整理后，Side Pocket 先在本机按网站分组；如果还有零散标签，就把它们的 ID、标题、网址和所属网站，连同这个窗口里已分好的组（本机按网站分的和你自己建的）的组名、颜色、网站和成员 ID，直接发给你填的 OpenAI 兼容接口。网址会裁掉查询参数和片段，保留路径；参与整理的本地 `file://` 标签会带上文件路径。全部标签都按网站归完组时不发请求。收藏文件夹名不发送，只在本机用来给同名的组配色。
+没填 API Key 时，整理只在本机按网站分组，不联网。填好 API Key 并点击整理后，Side Pocket 先在本机按网站分组；如果还有零散标签，就把它们的 ID、标题、网址和所属网站，连同这个窗口里已分好的组（本机按网站分的和你自己建的）的组名、颜色、网站和成员 ID，直接发给你填的 OpenAI 兼容接口。如果某个按网站分的组是 Side Pocket 不认识的网站（比如公司内部系统），还会附上这个组里最多 6 个标签的标题，让模型起一个认得出的组名。网址会裁掉查询参数和片段，保留路径；参与整理的本地 `file://` 标签会带上文件路径。全部标签都按网站归完组时不发请求。收藏文件夹名不发送，只在本机用来给同名的组配色。
 
 测试连接只用设置里的模型和 API Key 发一条简短的测试消息。开发者不经手请求和结果。API Key 存在本机的 `chrome.storage.local` 里，不会同步。撤销需要的标签 ID、顺序和组信息暂存在 Chrome 的会话存储里。
 
