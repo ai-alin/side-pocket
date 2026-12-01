@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   MAX_ORGANIZE_TABS, MIN_SITE_GROUP, MIN_MODEL_GROUP, CATEGORIES, assignColors, buildRequest, chatTimeout, capTabs, findDuplicates,
-  groupBySite, isBannedName, joinBySite, normalizeBase, parseResult, pickTabs, reviewSiteGroups, siteName, siteOf,
+  gatherBySite, groupBySite, isBannedName, joinBySite, nameBySite, normalizeBase, parseResult, pickTabs, reviewSiteGroups, siteName, siteOf,
 } from '../organize.js';
 
 const make = (urls, start = 0) => urls.map((url, i) => ({ id: start + i + 1, index: start + i, title: `t${i}`, url }));
@@ -41,23 +41,70 @@ test('网站常用名：表内按语言取，特殊主机优先，表外用域�
   assert.equal(siteName('mail.qq.com', 'en'), 'QQ Mail');
 });
 
-test('本地分组：同网站满 3 个成组并用常用名，不够的留作散标签，都按标签栏顺序', () => {
-  assert.equal(MIN_SITE_GROUP, 3);
+test('门户域名按子域名算网站：Google 账号、开发者后台、One 各算各的，账号的两个主机算一个', () => {
+  assert.equal(siteOf('https://accounts.google.com/v3/signin'), 'myaccount.google.com');
+  assert.equal(siteOf('https://myaccount.google.com/u/3/'), 'myaccount.google.com');
+  assert.equal(siteOf('https://one.google.com/plans'), 'one.google.com');
+  assert.equal(siteOf('https://chrome.google.com/webstore/devconsole'), 'chrome.google.com');
+  assert.equal(siteOf('https://www.microsoft.com/zh-cn/'), 'microsoft.com');
+  assert.equal(siteOf('https://docs.github.com/'), 'github.com'); // 不是门户，照旧按注册域名
+  assert.equal(siteName('myaccount.google.com'), 'Google 账号');
+  assert.equal(siteName('one.google.com'), 'Google One');
+  assert.equal(siteName('chrome.google.com'), 'Chrome 应用商店');
+  assert.equal(siteName('notebook.google.com'), 'Google Notebook'); // 没收录的子域名：门户名加子域名
+  assert.equal(siteName('larkoffice.com'), '飞书');
+});
+
+test('模型建的组全是同一个网站时改用网站名，已有本地组就并进去；混合的、内网地址的不改', () => {
+  const tabs = make(['https://drivemby.com/a', 'https://drivemby.com/b', 'https://linux.do/', 'https://v2ex.com/', 'http://172.16.30.91:8081/', 'http://172.16.30.91:8081/x', 'https://github.com/z']);
+  const groups = [
+    { site: 'github.com', title: 'GitHub', tabIds: [90, 91, 92, 93, 94] },
+    { title: '视频', color: 'red', tabIds: [1, 2] },
+    { title: '社区', tabIds: [3, 4] },
+    { title: '开发', tabIds: [5, 6] },
+    { title: '开发', tabIds: [7] },
+    { title: '工作', groupId: 8, tabIds: [1] },
+  ];
+  assert.deepEqual(nameBySite(groups, tabs), [
+    { site: 'github.com', title: 'GitHub', tabIds: [90, 91, 92, 93, 94, 7] },
+    { title: 'Drivemby', color: 'red', tabIds: [1, 2] },
+    { title: '社区', tabIds: [3, 4] },
+    { title: '开发', tabIds: [5, 6] },
+    { title: '工作', groupId: 8, tabIds: [1] },
+  ]);
+  assert.equal(groups[0].tabIds.length, 5); // 不改入参
+});
+
+test('兜底：没归组的标签里同网站够 2 个的按网站成组，已有本地组就并进去；单个的和内网地址不动', () => {
+  const loose = make(['https://myaccount.google.com/a', 'https://accounts.google.com/b', 'https://github.com/z', 'https://solo.example/', 'http://172.16.30.91:8081/', 'http://172.16.30.91:8081/x', 'https://myaccount.google.com/c']);
+  const groups = [{ site: 'github.com', title: 'GitHub', tabIds: [90, 91, 92, 93, 94] }, { title: 'AI', tabIds: [80, 81] }];
+  assert.deepEqual(gatherBySite(groups, loose), [
+    { site: 'github.com', title: 'GitHub', tabIds: [90, 91, 92, 93, 94, 3] },
+    { title: 'AI', tabIds: [80, 81] },
+    { site: 'myaccount.google.com', title: 'Google 账号', tabIds: [1, 2, 7] },
+  ]);
+  assert.equal(groups[0].tabIds.length, 5); // 不改入参
+});
+
+test('本地分组：同网站满 5 个成组并用常用名，不够的留作散标签，都按标签栏顺序', () => {
+  assert.equal(MIN_SITE_GROUP, 5);
   const tabs = make([
     'https://github.com/a', 'https://claude.ai/chat/1', 'https://www.github.com/b', 'https://feishu.cn/docs/1',
     'https://docs.github.com/c', 'https://claude.ai/chat/2', 'https://mail.google.com/', 'https://www.google.com/search',
+    'https://github.com/d', 'https://claude.ai/chat/3', 'https://github.com/e', 'https://claude.ai/chat/4',
   ]).reverse(); // 乱序输入
   const { groups, rest } = groupBySite(tabs);
-  assert.deepEqual(groups, [{ site: 'github.com', title: 'GitHub', tabIds: [1, 3, 5] }]);
-  assert.deepEqual(rest.map((t) => t.id), [2, 4, 6, 7, 8]);
+  assert.deepEqual(groups, [{ site: 'github.com', title: 'GitHub', tabIds: [1, 3, 5, 9, 11] }]);
+  assert.deepEqual(rest.map((t) => t.id), [2, 4, 6, 7, 8, 10, 12]);
   assert.deepEqual(groupBySite(make(['https://a.example/1', 'https://a.example/2']), { min: 2 }).groups[0].tabIds, [1, 2]);
   assert.deepEqual(groupBySite([]), { groups: [], rest: [] });
 });
 
 test('写入前复核本地组：成员关掉后不够数的解散，够数的只留还在的', () => {
   const groups = [{ site: 'a.example', title: 'A', tabIds: [1, 2, 3] }, { site: 'b.example', title: 'B', tabIds: [4, 5, 6] }];
-  assert.deepEqual(reviewSiteGroups(groups, [1, 2, 3, 5, 6, 9]), [{ site: 'a.example', title: 'A', tabIds: [1, 2, 3] }]);
+  assert.deepEqual(reviewSiteGroups(groups, [1, 2, 3, 5, 6, 9], { min: 3 }), [{ site: 'a.example', title: 'A', tabIds: [1, 2, 3] }]);
   assert.deepEqual(reviewSiteGroups(groups, [1, 2, 3, 5, 6], { min: 2 }).map((g) => g.tabIds), [[1, 2, 3], [5, 6]]);
+  assert.deepEqual(reviewSiteGroups(groups, [1, 2, 3, 4, 5, 6]), []); // 默认要 5 个
 });
 
 test('禁用名：全角、词内空格、大小写都认；正常名字不受影响', () => {
@@ -88,7 +135,10 @@ test('请求只带散标签的 id、标题、裁过的网址和网站，不带�
   const system = request.messages[0].content;
   assert.match(system, /不要猜测标签之间是不是同一个项目或任务/);
   assert.match(system, /同一个 site 的标签放在一起/);
-  assert.match(system, new RegExp(CATEGORIES.map((c) => c.zh).join('、')));
+  for (const c of CATEGORIES) assert.ok(system.includes(`${c.zh}：${c.scope}`), c.zh);
+  assert.match(system, /不看标题里出现了什么词/);
+  assert.match(system, /不要把其中一个网站单独拆成一组和类别组并列/);
+  assert.match(system, /账号、登录、设置、订阅、套餐、账单这类页面跟着它所属的产品走/);
   assert.match(system, /不要新建这类名字的组：其他/);
   assert.match(system, /找不到同伴的标签不要放进任何组/);
   assert.doesNotMatch(system, /文件夹|分成 \d+ 到 \d+ 组|尽量多的标签进组/);
@@ -101,7 +151,7 @@ test('请求只带散标签的 id、标题、裁过的网址和网站，不带�
     ],
   });
   const en = buildRequest({ tabs, lang: 'en', model: 'm' }).messages[0].content;
-  assert.match(en, new RegExp(CATEGORIES.map((c) => c.en).join(', ')));
+  for (const c of CATEGORIES) assert.ok(en.includes(`${c.en}：${c.scope}`), c.en);
   assert.match(en, /Use English category names/);
 });
 

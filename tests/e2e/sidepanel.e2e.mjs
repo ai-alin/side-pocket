@@ -627,7 +627,7 @@ console.log('一键整理标签页');
   await panel.locator('#sync-state').click();
   const localTabs = await sw.evaluate(async (windowId) => {
     const add = async (url) => (await chrome.tabs.create({ windowId, url, active: false })).id;
-    return { a: await add('http://other.test/local-a'), b: await add('http://other.test/local-b'), c: await add('http://other.test/local-c'), solo: await add('http://solo.test/one') };
+    return { a: await add('http://other.test/local-a'), b: await add('http://other.test/local-b'), c: await add('http://other.test/local-c'), d: await add('http://other.test/local-d'), e: await add('http://other.test/local-e'), solo: await add('http://solo.test/one') };
   }, panelWin);
   await ctx.route('http://solo.test/**', page);
   const groupsBefore = await sw.evaluate(async (windowId) => (await chrome.tabGroups.query({ windowId })).map((g) => g.id), panelWin);
@@ -639,7 +639,8 @@ console.log('一键整理标签页');
     const groups = Object.fromEntries((await chrome.tabGroups.query({ windowId })).map((g) => [g.id, g.title]));
     return Object.fromEntries((await chrome.tabs.query({ windowId })).map((t) => [t.id, groups[t.groupId] ?? null]));
   }, panelWin);
-  check('没填 Key：不联网，按网站分组，同网站满 3 个成组并用网站名，孤立的留在组外', !!localDone && localLayout[localTabs.a] === 'Other' && localLayout[localTabs.b] === 'Other' && localLayout[localTabs.c] === 'Other' && localLayout[localTabs.solo] === null, JSON.stringify([await statusText(), localLayout]));
+  check('没填 Key：不联网，按网站分组并用网站名，孤立的留在组外', !!localDone && localLayout[localTabs.a] === 'Other' && localLayout[localTabs.b] === 'Other' && localLayout[localTabs.c] === 'Other' && localLayout[localTabs.e] === 'Other' && localLayout[localTabs.solo] === null, JSON.stringify([await statusText(), localLayout]));
+  check('新分出来的组是折叠的', await sw.evaluate(async (id) => (await chrome.tabGroups.get((await chrome.tabs.get(id)).groupId)).collapsed, localTabs.a));
   check('没填 Key 时底部提示填 Key 能归类零散标签', !!(await until(async () => (await panel.locator('#status .status-text').textContent()) === '没填 API Key，只按网站分了组。填 Key 后能把零散的标签也归类', 3000)));
   await panel.locator('#status button', { hasText: '去设置' }).click();
   check('去设置：显示 AI 配置，自动展开并聚焦 API Key，没有多余的开关', (await aiFold.locator('[data-i18n="aiSettings"]').textContent()) === 'AI 配置' && await aiFold.getAttribute('aria-expanded') === 'true' && (await aiKey.evaluate((e) => e === document.activeElement && e.type === 'password')) && (await panel.locator('#ai-body input[type=checkbox]').count()) === 0);

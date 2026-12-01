@@ -712,7 +712,8 @@ async function aiOrganize({ base, windowId, tabs, folders = [], lang, mode = 'me
     };
     for (const j of joined) addJoin(j.groupId, j.tabIds);
     const groups = [];
-    for (const g of parsed.groups) {
+    // 模型新建的组如果全是同一个网站的，改用网站名。
+    for (const g of O.nameBySite(parsed.groups, before, lang)) {
       const tabIds = keep(g.tabIds);
       if (g.groupId != null) addJoin(g.groupId, tabIds);
       else if (tabIds.length) groups.push({ ...g, tabIds });
@@ -724,7 +725,10 @@ async function aiOrganize({ base, windowId, tabs, folders = [], lang, mode = 'me
     // 每个标签只能进一个组：先到先得。
     const taken = new Set();
     for (const g of groups) g.tabIds = g.tabIds.filter((id) => !taken.has(id) && taken.add(id));
-    const finalGroups = groups.filter((g) => g.tabIds.length && (g.groupId != null || g.tabIds.length >= O.MIN_MODEL_GROUP));
+    // 兜底：还在组外的标签里同网站够 2 个的，按网站成组。
+    const gathered = O.gatherBySite(groups, before.filter((x) => !taken.has(x.id)), lang);
+    for (const g of gathered) for (const id of g.tabIds) taken.add(id);
+    const finalGroups = gathered.filter((g) => g.tabIds.length && (g.groupId != null || g.tabIds.length >= O.MIN_MODEL_GROUP));
     const result = { groups: O.assignColors(finalGroups, folders), ungrouped: before.filter((t) => !taken.has(t.id)).map((t) => t.id) };
     const out = await applyOrganize({ opId, windowId, current, before, result, mode, locked: lockedNow, closedOnly, orderBeforeClose, usedModel: answer != null });
     return { ...out, dropped };
@@ -775,6 +779,11 @@ async function applyOrganize({ opId, windowId, current, before, result, mode, lo
       return { tab, rank, size: members.length, fixed: tab.pinned || locked.has(tab.groupId) };
     });
     await moveIntoOrder(items, 0, moveBlock);
+    // 新建的组折起来，只留当前标签所在的那个展开：分完组以后列表要变短才算整理过。用户原有的组不动。
+    const activeGroup = (await chrome.tabs.get(activeId).catch(() => null))?.groupId;
+    for (const id of organized.keys()) {
+      if (!previousIds.has(id) && id !== activeGroup) await chrome.tabGroups.update(id, { collapsed: true });
+    }
     // 整理后整个窗口的样子。撤销前核对：标签被关、被移组、被重排，或中间插了新标签，就不再撤销。
     snapshot.after = (await windowTabs(windowId)).filter((t) => !t.pinned).map(({ id, groupId }) => ({ id, groupId }));
     snapshot.phase = 'done';

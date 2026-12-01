@@ -1,3 +1,6 @@
 node_modules/
 .DS_Store
 dist/
+
+# 真实窗口的标签样本：含个人和公司内部网址，只留在本机
+docs/eval/samples/
