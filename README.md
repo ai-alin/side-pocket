@@ -77,7 +77,7 @@ npm run pack
 | MiniMax M3.1 flash | 56 | 1 到 12 秒 |
 | gpt-4o-mini | 34 | 2 到 14 秒 |
 
-想快选 Gemini flash lite，想稳选 DeepSeek 或 GPT-6 luna。不建议用 gpt-4o-mini 这一代的旧模型，它不遵守分类规则。GLM 5.3 flash 偶尔返回格式错误，Qwen 3.8 flash 经常超过一分半钟。不填模型名时默认用 `gpt-6-luna`。复测方法见 `docs/eval/bench.mjs`。
+想快选 Gemini flash lite，想稳选 DeepSeek 或 GPT-6 luna。不建议用 gpt-4o-mini 这一代的旧模型，它不遵守分类规则。GLM 5.3 flash 偶尔返回格式错误，Qwen 3.8 flash 经常超过一分半钟。接口地址和模型名都不填时，默认用 DeepSeek 的 `https://api.deepseek.com` 和 `deepseek-flash`。填了别家的地址就要同时填那家的模型名。复测方法见 `docs/eval/bench.mjs`。
 
 ## 书签里的文件夹名
 

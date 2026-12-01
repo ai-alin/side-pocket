@@ -9,8 +9,9 @@ import { FOLDER_COLORS } from './model.js';
 
 export const AI_KEY = 'ai.config';
 export const LOCKED_GROUPS_KEY = 'groups.locked'; // storage.session：{ 窗口 id: [组 id, …] }
-export const DEFAULT_BASE = 'https://api.openai.com/v1';
-export const DEFAULT_MODEL = 'gpt-6-luna'; // 2026-12 实测 gpt-4o-mini 只过一半红线，不遵守词表范围
+// 地址和模型都不填时用的一对默认值，必须是配套的。2026-12 用这对值实际跑通过，红线全过。
+export const DEFAULT_BASE = 'https://api.deepseek.com';
+export const DEFAULT_MODEL = 'deepseek-flash';
 export const MAX_ORGANIZE_TABS = 150;
 export const MIN_SITE_GROUP = 5; // 同一个网站多少个标签起本地成组。不够的交给模型：有同类就进类别组，免得「Gemini」和「AI」并列
 export const MIN_MODEL_GROUP = 2; // 模型新建的类别组至少几个标签
