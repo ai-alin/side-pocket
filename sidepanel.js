@@ -1800,7 +1800,6 @@ let organizing = false;
 const aiBaseInput = $('#ai-url');
 const aiKeyInput = $('#ai-key');
 const aiModelInput = $('#ai-model');
-const aiFolderColors = $('#ai-folder-colors');
 const organizeButton = $('#organize');
 const pendingPermissions = new Map();
 
@@ -1810,12 +1809,12 @@ function fillAiUi(config) {
   for (const [input, field] of [[aiBaseInput, 'base'], [aiKeyInput, 'key'], [aiModelInput, 'model']]) {
     if (document.activeElement !== input && (!previous || previous[field] !== aiConfig[field])) input.value = aiConfig[field] || '';
   }
-  aiFolderColors.checked = (aiConfig.folderColors ?? aiConfig.useFolders) !== false; // useFolders 是 0.13 开发版的旧键
 }
 
 function saveAiConfig(patch) {
-  const { useFolders, ...rest } = aiConfig || {};
-  aiConfig = { base: '', key: '', model: '', folderColors: useFolders ?? true, ...rest, ...patch };
+  // useFolders、folderColors 是 0.13 开发版的旧开关，现在同名配色固定开启，保存时顺手丢掉。
+  const { useFolders, folderColors, ...rest } = aiConfig || {};
+  aiConfig = { base: '', key: '', model: '', ...rest, ...patch };
   aiSave = chrome.storage.local.set({ [O.AI_KEY]: aiConfig });
   return aiSave;
 }
@@ -1895,7 +1894,7 @@ async function organizeTabs(mode = 'merge', closeIds = [], { useModel = !!aiConf
     const closed = new Set(closedTabs.map((t) => t.id));
     const remaining = tabs.filter((t) => !closed.has(t.id));
     // 文件夹名只在本机用来配色，不发给模型。
-    const folders = aiConfig.folderColors === false ? [] : Object.values(state.nodes)
+    const folders = Object.values(state.nodes)
       .filter((n) => n.type === 'folder').map(({ title, color }) => ({ title, color }));
     // Chrome 会在写组的每一步发事件。等整批写完，再一次性换成最新的列表。
     tabsRefreshPaused = true;
@@ -1982,7 +1981,6 @@ function setupAiUi() {
       if (input.value !== (aiConfig[field] || '')) saveAiConfig({ [field]: input.value }).catch(showOpError);
     });
   }
-  aiFolderColors.addEventListener('change', () => saveAiConfig({ folderColors: aiFolderColors.checked }).catch(showOpError));
   chrome.storage.local.onChanged.addListener((changes) => {
     if (changes[O.AI_KEY]) fillAiUi(changes[O.AI_KEY].newValue);
   });

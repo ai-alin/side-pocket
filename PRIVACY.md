@@ -16,7 +16,7 @@ Side Pocket reads tab information and the bookmarks it manages, and uses Chrome 
 | Folder colors, stored together with the names of the folders they belong to | Chrome sync storage | Same as above |
 | A copy of the list that was last uploaded (addresses and titles), used to avoid uploading the same thing twice | This computer (`chrome.storage.local`) | This computer only |
 | Collapsed folders and sections, font, text size, language, the last folder you saved to | This computer (`chrome.storage.local`) | This computer only |
-| API address, key, model and whether to reuse saved-folder colors | This computer (`chrome.storage.local`) | Stored only on this computer. The key authenticates requests to your chosen provider |
+| API address, key and model | This computer (`chrome.storage.local`) | Stored only on this computer. The key authenticates requests to your chosen provider |
 | Loose tab titles, addresses (path kept, query and fragment removed) and site names, plus the names, colors and member IDs of groups already formed in this window | Your chosen API provider, only when you organize with a key and some tabs could not be grouped by site | Sent directly from your browser to the provider; the developer never receives it |
 
 ## Sharing your open pages with your other computers
@@ -98,7 +98,7 @@ Side Pocket 没有自己的服务器。开发者收不到、看不到、也不�
 | 文件夹颜色，和它所属文件夹的名字存在一起 | Chrome 同步存储 | 同上 |
 | 上次上传的那份清单的副本（网址和标题），用来避免重复上传 | 本机（`chrome.storage.local`） | 只在本机 |
 | 文件夹和区块的折叠状态、字体、字号、语言、上次收藏到的文件夹 | 本机（`chrome.storage.local`） | 只在本机 |
-| 整理标签的接口地址、API Key、模型和是否沿用收藏文件夹的颜色 | 本机（`chrome.storage.local`） | 只保存在本机。API Key 用来向你选的服务商验证身份 |
+| 整理标签的接口地址、API Key 和模型 | 本机（`chrome.storage.local`） | 只保存在本机。API Key 用来向你选的服务商验证身份 |
 | 零散标签的标题、网址（保留路径，去掉查询参数和片段）和所属网站，以及这个窗口里已分好的组的组名、颜色和成员编号 | 你选的服务商，只在填了 Key 整理且有标签没能按网站归组时 | 从你的浏览器直接发给服务商，开发者不经手 |
 
 ## 把开着的网页共享给你的其他电脑

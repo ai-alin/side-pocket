@@ -642,7 +642,7 @@ console.log('一键整理标签页');
   check('没填 Key：不联网，按网站分组，同网站满 3 个成组并用网站名，孤立的留在组外', !!localDone && localLayout[localTabs.a] === 'Other' && localLayout[localTabs.b] === 'Other' && localLayout[localTabs.c] === 'Other' && localLayout[localTabs.solo] === null, JSON.stringify([await statusText(), localLayout]));
   check('没填 Key 时底部提示填 Key 能归类零散标签', !!(await until(async () => (await panel.locator('#status .status-text').textContent()) === '没填 API Key，只按网站分了组。填 Key 后能把零散的标签也归类', 3000)));
   await panel.locator('#status button', { hasText: '去设置' }).click();
-  check('去设置：显示 AI 配置，自动展开并聚焦 API Key，默认沿用收藏颜色', (await aiFold.locator('[data-i18n="aiSettings"]').textContent()) === 'AI 配置' && await aiFold.getAttribute('aria-expanded') === 'true' && (await aiKey.evaluate((e) => e === document.activeElement && e.type === 'password')) && (await panel.locator('#ai-folder-colors').isChecked()));
+  check('去设置：显示 AI 配置，自动展开并聚焦 API Key，没有多余的开关', (await aiFold.locator('[data-i18n="aiSettings"]').textContent()) === 'AI 配置' && await aiFold.getAttribute('aria-expanded') === 'true' && (await aiKey.evaluate((e) => e === document.activeElement && e.type === 'password')) && (await panel.locator('#ai-body input[type=checkbox]').count()) === 0);
   await panel.locator('#sync-state').click();
   await panel.locator('#organize').click({ button: 'right' });
   check('右键菜单：没填 Key 时有「撤销上次整理」，没有「按网站整理」', JSON.stringify(await panel.locator('#menu button').allTextContents()) === '["整理（保留现有组）","重新整理全部","撤销上次整理"]', JSON.stringify(await panel.locator('#menu button').allTextContents()));
@@ -761,7 +761,7 @@ console.log('一键整理标签页');
   await panel.locator('#ai-model').fill('test-model');
   await panel.locator('#ai-model').press('Enter');
   const savedAi = await sw.evaluate(async () => (await chrome.storage.local.get('ai.config'))['ai.config']);
-  check('设置在本机以规范化地址保存', savedAi?.base === 'https://api.example.test/v1' && savedAi.key === 'test-key' && savedAi.model === 'test-model' && savedAi.folderColors === true && Object.keys(savedAi).length === 4, JSON.stringify(savedAi));
+  check('设置在本机以规范化地址保存', savedAi?.base === 'https://api.example.test/v1' && savedAi.key === 'test-key' && savedAi.model === 'test-model' && Object.keys(savedAi).length === 3, JSON.stringify(savedAi));
 
   await panel.evaluate(() => { window.aiGrant = true; });
   const test = panel.locator('#ai-test');
