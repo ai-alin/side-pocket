@@ -634,7 +634,7 @@ console.log('一键整理标签页');
   await until(() => sw.evaluate(async (ids) => (await Promise.all(ids.map((id) => chrome.tabs.get(id)))).every((t) => t.status === 'complete' && /^http/.test(t.url)), Object.values(localTabs)), 8000);
   await sleep(500);
   await panel.locator('#organize').click();
-  const localDone = await until(async () => /^已分成 \d+ 组/.test(await statusText()), 8000);
+  const localDone = await until(async () => /^(补进 \d+ 个|新建 \d+ 组)/.test(await statusText()), 8000);
   const localLayout = await sw.evaluate(async (windowId) => {
     const groups = Object.fromEntries((await chrome.tabGroups.query({ windowId })).map((g) => [g.id, g.title]));
     return Object.fromEntries((await chrome.tabs.query({ windowId })).map((t) => [t.id, groups[t.groupId] ?? null]));
@@ -660,7 +660,7 @@ console.log('一键整理标签页');
   await sw.evaluate(async ([ids, windowId]) => { const fresh = (await chrome.tabs.query({ windowId })).filter((t) => ids.includes(t.id) && t.groupId !== -1).map((t) => t.id); if (fresh.length) await chrome.tabs.ungroup(fresh); }, [Object.values(localTabs), panelWin]);
   await sleep(300);
   await panel.locator('#organize').click();
-  await until(async () => /^已分成 \d+ 组/.test(await statusText()), 8000);
+  await until(async () => /^(补进 \d+ 个|新建 \d+ 组)/.test(await statusText()), 8000);
   await sw.evaluate(async (id) => { const t = await chrome.tabs.get(id); await chrome.tabs.move(id, { index: t.index === 0 ? 1 : 0 }); }, localTabs.solo); // 只重排，不改组
   await sleep(300);
   await panel.locator('#organize').click({ button: 'right' });
@@ -832,7 +832,7 @@ console.log('一键整理标签页');
   } finally {
     release();
   }
-  const done = await until(async () => /^已分成 2 组/.test(await statusText()) && await undo.isVisible(), 8000);
+  const done = await until(async () => /新建 2 组/.test(await statusText()) && await undo.isVisible(), 8000);
   check('整理完成后药丸可见，并有撤销按钮', !!done && await morph.isVisible());
   const sent = requests[2]?.body.messages[1] && JSON.parse(requests[2].body.messages[1].content);
   check('模型只收到散标签的 id、标题、裁过的网址和网站，不带收藏文件夹名', !!sent && !('folders' in sent) && sent.tabs.find((t) => t.id === addTabs.a)?.url === 'http://org-a.test/' && sent.tabs.find((t) => t.id === addTabs.a)?.site === 'org-a.test' && sent.tabs.every((t) => ![addTabs.pinned, addTabs.ignored, addTabs.dup].includes(t.id) && !t.url.startsWith('chrome')), JSON.stringify(sent));
@@ -894,7 +894,7 @@ console.log('一键整理标签页');
   } finally {
     release();
   }
-  const merged = await until(async () => (await statusText()).includes('，1 个补进了已有的组'), 8000);
+  const merged = await until(async () => (await statusText()).startsWith('补进 1 个'), 8000);
   const mergeSent = requests[4]?.body.messages[1] && JSON.parse(requests[4].body.messages[1].content);
   const members = await sw.evaluate(async ([inWork, other]) => {
     const { title, color, collapsed } = await chrome.tabGroups.get(inWork);

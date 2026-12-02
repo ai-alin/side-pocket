@@ -171,7 +171,8 @@ const DICT = {
     aiCloseDuplicates: '关掉再整理',
     aiKeepDuplicates: '直接整理',
     aiWorking: (count) => `正在整理 ${count} 个标签…`,
-    aiDone: (groups, left, added) => `已分成 ${groups} 组${left ? `，${left} 个没找到同伴的留在组外` : ''}${added ? `，${added} 个补进了已有的组` : ''}`,
+    // 为 0 的项不说，最常见的「补进已有组」放最前；结果条只有一行，要短。
+    aiDone: (groups, left, added) => [added && `补进 ${added} 个`, groups && `新建 ${groups} 组`, left && `${left} 个没分组`].filter(Boolean).join(' · ') || '没有需要整理的标签',
     aiManyLeft: (left) => `${left} 个标签没找到合适的组，这次整理效果一般`,
     aiFailed: (msg) => `整理失败：${msg}`,
     aiRestored: '已恢复',
@@ -351,7 +352,7 @@ const DICT = {
     aiCloseDuplicates: 'Close and organize',
     aiKeepDuplicates: 'Organize as is',
     aiWorking: (count) => `Organizing ${n(count, 'tab', 'tabs')}…`,
-    aiDone: (groups, left, added) => `Created ${n(groups, 'group', 'groups')}${left ? `, ${n(left, 'tab left ungrouped', 'tabs left ungrouped')}` : ''}${added ? `, ${n(added, 'tab added to an existing group', 'tabs added to existing groups')}` : ''}`,
+    aiDone: (groups, left, added) => [added && `${n(added, 'tab', 'tabs')} added`, groups && n(groups, 'new group', 'new groups'), left && `${left} left out`].filter(Boolean).join(' · ') || 'Nothing to organize',
     aiManyLeft: (left) => `${n(left, 'tab', 'tabs')} found no matching group. This pass did not help much`,
     aiFailed: (msg) => `Could not organize tabs: ${msg}`,
     aiRestored: 'Tabs restored',

@@ -36,3 +36,17 @@ test('文案：按语言取，英文里没有夹着中文', () => {
   assert.equal(tr('没有这个键'), '没有这个键');
   assert.equal(setLang('fr'), 'zh'); // 不认识的值 = 跟随浏览器；node 里没有浏览器，默认中文
 });
+
+test('整理结果：为 0 的项不说，补进已有组放最前，全是 0 时换成一句话', () => {
+  setLang('zh');
+  assert.equal(tr('aiDone', 0, 1, 1), '补进 1 个 · 1 个没分组');
+  assert.equal(tr('aiDone', 3, 1, 2), '补进 2 个 · 新建 3 组 · 1 个没分组');
+  assert.equal(tr('aiDone', 2, 0, 0), '新建 2 组');
+  assert.equal(tr('aiDone', 0, 0, 0), '没有需要整理的标签');
+  setLang('en');
+  assert.equal(tr('aiDone', 0, 1, 1), '1 tab added · 1 left out');
+  assert.equal(tr('aiDone', 3, 1, 2), '2 tabs added · 3 new groups · 1 left out');
+  assert.equal(tr('aiDone', 1, 0, 0), '1 new group');
+  assert.equal(tr('aiDone', 0, 0, 0), 'Nothing to organize');
+  setLang('zh');
+});

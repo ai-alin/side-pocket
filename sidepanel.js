@@ -1918,7 +1918,9 @@ async function organizeTabs(mode = 'merge', closeIds = [], { useModel = !!aiConf
     const result = await aiOp('aiOrganize', { base, windowId: winId, tabs: remaining, folders, lang: getLang(), mode,
       lockedGroupIds: [...locked], closedTabs, orderBeforeClose, useModel });
     await refresh({ organizeResult: true }).catch((e) => console.warn('[side-pocket] 整理后读取标签失败', e));
-    organizeMotion.showResult(tr('aiDone', result.groups, result.ungrouped, result.added));
+    // 三项都是 0 时什么都没动，撤销按钮没有意义；关过重复标签的除外，撤销能把它们开回来。
+    const changed = result.groups || result.ungrouped || result.added || closedTabs.length;
+    organizeMotion.showResult(tr('aiDone', result.groups, result.ungrouped, result.added), { undo: !!changed });
     if (result.dropped) showStatus(tr('aiTooMany', result.dropped, O.MAX_ORGANIZE_TABS), 'info', 6000);
     else if (!result.usedModel && !aiConfig.key && result.ungrouped) showStatus(tr('aiNoKeyHint'), 'info', 8000, { label: tr('aiGoSettings'), run: openAiSettings });
     else if (result.ungrouped * 2 > result.participating) showStatus(tr('aiManyLeft', result.ungrouped), 'info', 6000);
