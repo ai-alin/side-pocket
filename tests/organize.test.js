@@ -56,7 +56,7 @@ test('门户域名按子域名算网站：Google 账号、开发者后台、One 
 });
 
 test('模型建的组全是同一个网站时改用网站名，已有本地组就并进去；混合的、内网地址的不改', () => {
-  const tabs = make(['https://drivemby.com/a', 'https://drivemby.com/b', 'https://linux.do/', 'https://v2ex.com/', 'http://172.16.30.91:8081/', 'http://172.16.30.91:8081/x', 'https://github.com/z']);
+  const tabs = make(['https://drivemby.com/a', 'https://drivemby.com/b', 'https://linux.do/', 'https://v2ex.com/', 'http://192.168.0.10:8081/', 'http://192.168.0.10:8081/x', 'https://github.com/z']);
   const groups = [
     { site: 'github.com', title: 'GitHub', tabIds: [90, 91, 92, 93, 94] },
     { title: '视频', color: 'red', tabIds: [1, 2] },
@@ -76,7 +76,7 @@ test('模型建的组全是同一个网站时改用网站名，已有本地组�
 });
 
 test('兜底：没归组的标签里同网站够 2 个的按网站成组，已有本地组就并进去；单个的和内网地址不动', () => {
-  const loose = make(['https://myaccount.google.com/a', 'https://accounts.google.com/b', 'https://github.com/z', 'https://solo.example/', 'http://172.16.30.91:8081/', 'http://172.16.30.91:8081/x', 'https://myaccount.google.com/c']);
+  const loose = make(['https://myaccount.google.com/a', 'https://accounts.google.com/b', 'https://github.com/z', 'https://solo.example/', 'http://192.168.0.10:8081/', 'http://192.168.0.10:8081/x', 'https://myaccount.google.com/c']);
   const groups = [{ site: 'github.com', title: 'GitHub', tabIds: [90, 91, 92, 93, 94] }, { title: 'AI', tabIds: [80, 81] }];
   assert.deepEqual(gatherBySite(groups, loose), [
     { site: 'github.com', title: 'GitHub', tabIds: [90, 91, 92, 93, 94, 3] },

@@ -4,3 +4,11 @@ dist/
 
 # 真实窗口的标签样本：含个人和公司内部网址，只留在本机
 docs/eval/samples/
+
+# 开发过程材料：不进插件（打包只拷白名单），也不放进公开仓库
+design/
+store/*
+!store/CHECKLIST.md
+!store/listing.md
+docs/eval-2026-11-30/shots/
+docs/eval-2026-11-30/tabbit-organize-handler.txt
